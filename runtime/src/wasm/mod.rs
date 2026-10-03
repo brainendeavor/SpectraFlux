@@ -109,6 +109,19 @@ impl WasmCircuitBreaker {
     pub fn is_open(&self) -> bool {
         *self.state.read().unwrap_or_else(|e| e.into_inner()) == CircuitState::Open
     }
+
+    pub fn state(&self) -> CircuitState {
+        let current = *self.state.read().unwrap_or_else(|e| e.into_inner());
+        if current == CircuitState::Open {
+            let tripped_at = *self.last_tripped_at.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(t) = tripped_at {
+                if t.elapsed() >= self.config.cooloff_duration {
+                    return CircuitState::HalfOpen;
+                }
+            }
+        }
+        current
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -163,10 +176,40 @@ struct HostState {
     fluxcell_storage: Option<Arc<dyn crate::storage::FluxStorage>>,
     db_registry: Option<Arc<crate::db::DatabaseRegistry>>,
     broker: Option<Arc<dyn crate::broker::BrokerConsumerAdapter>>,
+    broker_registry: Option<Arc<crate::broker::BrokerRegistry>>,
+    service_registry: Option<Arc<crate::services::ServiceRegistry>>,
+    config_store: Option<Arc<crate::config::ConfigStore>>,
+    dynamic_state: Option<Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
     active_transactions: HashMap<u64, Box<dyn crate::db::FluxTx>>,
     next_tx_id: u64,
     current_command_id: Option<String>,
     active_host_spans: Vec<crate::telemetry::HostCallSpan>,
+}
+
+impl HostState {
+    pub fn get_config(&self, key: &str) -> Option<String> {
+        if let Some(ref ds) = self.dynamic_state {
+            let state = ds.load();
+            if let Some(val) = state.config_store.get(key) {
+                return Some(val);
+            }
+        }
+        self.config_store.as_ref().and_then(|cs| cs.get(key))
+    }
+
+    pub fn get_service_registry(&self) -> Option<Arc<crate::services::ServiceRegistry>> {
+        if let Some(ref ds) = self.dynamic_state {
+            return Some(ds.load().service_registry.clone());
+        }
+        self.service_registry.clone()
+    }
+
+    pub fn get_broker_registry(&self) -> Option<Arc<crate::broker::BrokerRegistry>> {
+        if let Some(ref ds) = self.dynamic_state {
+            return Some(ds.load().broker_registry.clone());
+        }
+        self.broker_registry.clone()
+    }
 }
 
 #[derive(Clone)]
@@ -181,6 +224,10 @@ pub struct WasmHost {
     fluxcell_storage: Option<Arc<dyn crate::storage::FluxStorage>>,
     db_registry: Option<Arc<crate::db::DatabaseRegistry>>,
     broker: Option<Arc<dyn crate::broker::BrokerConsumerAdapter>>,
+    broker_registry: Option<Arc<crate::broker::BrokerRegistry>>,
+    service_registry: Option<Arc<crate::services::ServiceRegistry>>,
+    config_store: Option<Arc<crate::config::ConfigStore>>,
+    dynamic_state: Option<Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
 }
 
 impl WasmHost {
@@ -247,6 +294,10 @@ impl WasmHost {
             fluxcell_storage,
             db_registry,
             broker,
+            broker_registry: None,
+            service_registry: None,
+            config_store: None,
+            dynamic_state: None,
         })
     }
 
@@ -260,6 +311,26 @@ impl WasmHost {
 
     pub fn with_broker(mut self, broker: Option<Arc<dyn crate::broker::BrokerConsumerAdapter>>) -> Self {
         self.broker = broker;
+        self
+    }
+
+    pub fn with_broker_registry(mut self, registry: Option<Arc<crate::broker::BrokerRegistry>>) -> Self {
+        self.broker_registry = registry;
+        self
+    }
+
+    pub fn with_service_registry(mut self, registry: Option<Arc<crate::services::ServiceRegistry>>) -> Self {
+        self.service_registry = registry;
+        self
+    }
+
+    pub fn with_config_store(mut self, config_store: Option<Arc<crate::config::ConfigStore>>) -> Self {
+        self.config_store = config_store;
+        self
+    }
+
+    pub fn with_dynamic_state(mut self, dynamic_state: Option<Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>) -> Self {
+        self.dynamic_state = dynamic_state;
         self
     }
 
@@ -337,6 +408,10 @@ impl WasmHost {
             fluxcell_storage: self.fluxcell_storage.clone(),
             db_registry: self.db_registry.clone(),
             broker: self.broker.clone(),
+            broker_registry: self.broker_registry.clone(),
+            service_registry: self.service_registry.clone(),
+            config_store: self.config_store.clone(),
+            dynamic_state: self.dynamic_state.clone(),
             active_transactions: HashMap::new(),
             next_tx_id: 1,
             current_command_id: None,
@@ -703,6 +778,10 @@ impl WasmHost {
                         fluxcell_storage: self.fluxcell_storage.clone(),
                         db_registry: self.db_registry.clone(),
                         broker: self.broker.clone(),
+                        broker_registry: self.broker_registry.clone(),
+                        service_registry: self.service_registry.clone(),
+                        config_store: self.config_store.clone(),
+                        dynamic_state: self.dynamic_state.clone(),
                         active_transactions: HashMap::new(),
                         next_tx_id: 1,
                         current_command_id: None,
@@ -1054,6 +1133,8 @@ impl WasmHost {
         self.bind_host_kv(&mut linker)?;
         self.bind_host_redis(&mut linker)?;
         self.bind_host_broker(&mut linker)?;
+        self.bind_host_config(&mut linker)?;
+        self.bind_host_service(&mut linker)?;
         Ok(linker)
     }
 
@@ -1607,12 +1688,17 @@ impl WasmHost {
                 let topic = read_string_from_caller(&mut caller, topic_ptr, topic_len)?;
                 captured_topic = Some(topic.clone());
                 let payload = read_string_from_caller(&mut caller, payload_ptr, payload_len)?;
-                let broker = caller
-                    .data()
-                    .broker
-                    .clone()
-                    .ok_or_else(|| anyhow!("No broker configured on this chassis"))?;
-                run_async(broker.publish(&topic, payload.as_bytes()))?;
+
+                if let Some(reg) = caller.data().get_broker_registry() {
+                    run_async(reg.publish(&topic, payload.as_bytes()))?;
+                } else {
+                    let broker = caller
+                        .data()
+                        .broker
+                        .clone()
+                        .ok_or_else(|| anyhow!("No broker configured on this chassis"))?;
+                    run_async(broker.publish(&topic, payload.as_bytes()))?;
+                }
                 Ok(())
             })();
 
@@ -1629,12 +1715,174 @@ impl WasmHost {
             if res.is_ok() { 1 } else { 0 }
         };
 
+        let publish_to_handler = |mut caller: Caller<'_, HostState>,
+                                  broker_ptr: u32,
+                                  broker_len: u32,
+                                  topic_ptr: u32,
+                                  topic_len: u32,
+                                  payload_ptr: u32,
+                                  payload_len: u32|
+         -> u32 {
+            let start = std::time::Instant::now();
+            let mut captured_target = None;
+            let res: Result<()> = (|| {
+                let broker_name = read_string_from_caller(&mut caller, broker_ptr, broker_len)?;
+                let topic = read_string_from_caller(&mut caller, topic_ptr, topic_len)?;
+                captured_target = Some(format!("{}:{}", broker_name, topic));
+                let payload = read_string_from_caller(&mut caller, payload_ptr, payload_len)?;
+
+                if let Some(reg) = caller.data().get_broker_registry() {
+                    run_async(reg.publish_to(&broker_name, &topic, payload.as_bytes()))?;
+                } else if broker_name.is_empty() || broker_name == "default" {
+                    let broker = caller
+                        .data()
+                        .broker
+                        .clone()
+                        .ok_or_else(|| anyhow!("No broker configured on this chassis"))?;
+                    run_async(broker.publish(&topic, payload.as_bytes()))?;
+                } else {
+                    return Err(anyhow!("Broker '{}' not found in registry", broker_name));
+                }
+                Ok(())
+            })();
+
+            let duration_us = start.elapsed().as_micros() as u64;
+            let status = if res.is_ok() { "ok" } else { "error" };
+            caller.data_mut().active_host_spans.push(crate::telemetry::HostCallSpan {
+                call_type: "host_broker:publish_to".to_string(),
+                target: captured_target.unwrap_or_else(|| "broker".to_string()),
+                duration_us,
+                status: status.to_string(),
+                detail: None,
+            });
+
+            if res.is_ok() { 1 } else { 0 }
+        };
+
         linker
             .func_wrap("host_broker", "publish", handler)
             .map_err(|e| anyhow!("{:#}", e))?;
         linker
             .func_wrap("host-broker", "publish", handler)
             .map_err(|e| anyhow!("{:#}", e))?;
+        linker
+            .func_wrap("host_broker", "publish_to", publish_to_handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+        linker
+            .func_wrap("host-broker", "publish_to", publish_to_handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+        Ok(())
+    }
+
+    fn bind_host_config(&self, linker: &mut Linker<HostState>) -> Result<()> {
+        let handler = |mut caller: Caller<'_, HostState>, key_ptr: u32, key_len: u32| -> u64 {
+            let res: Result<Option<String>> = (|| {
+                let key = read_string_from_caller(&mut caller, key_ptr, key_len)?;
+                Ok(caller.data().get_config(&key))
+            })();
+
+            let resp = match res {
+                Ok(Some(val)) => serde_json::json!({ "ok": val }),
+                Ok(None) => serde_json::json!({ "ok": null }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        linker
+            .func_wrap("host_config", "get", handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+        linker
+            .func_wrap("host-config", "get", handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+        Ok(())
+    }
+
+    fn bind_host_service(&self, linker: &mut Linker<HostState>) -> Result<()> {
+        let handler = |mut caller: Caller<'_, HostState>, req_ptr: u32, req_len: u32| -> u64 {
+            let start = std::time::Instant::now();
+            let mut captured_service = None;
+            let mut captured_method = None;
+
+            let res: Result<crate::services::ServiceResponseEnvelope> = (|| {
+                let req_json = read_string_from_caller(&mut caller, req_ptr, req_len)?;
+                let req: crate::services::ServiceRequestEnvelope = serde_json::from_str(&req_json)
+                    .context("Failed to deserialize ServiceRequestEnvelope from guest")?;
+                captured_service = Some(req.service.clone());
+                captured_method = Some(req.method.clone());
+
+                let registry = caller
+                    .data()
+                    .get_service_registry()
+                    .ok_or_else(|| anyhow!("No service registry configured on this chassis"))?;
+
+                run_async(registry.call(&req))
+            })();
+
+            let duration_us = start.elapsed().as_micros() as u64;
+            let (status, detail) = match &res {
+                Ok(envelope) => {
+                    let s = if envelope.status < 400 { "ok" } else { "http_error" };
+                    (s, Some(format!("HTTP {}", envelope.status)))
+                }
+                Err(e) => ("error", Some(e.to_string())),
+            };
+
+            let target = match (captured_service, captured_method) {
+                (Some(s), Some(m)) => format!("{}:{}", s, m),
+                (Some(s), None) => s,
+                _ => "service".to_string(),
+            };
+
+            caller.data_mut().active_host_spans.push(crate::telemetry::HostCallSpan {
+                call_type: "host_service:call".to_string(),
+                target,
+                duration_us,
+                status: status.to_string(),
+                detail,
+            });
+
+            let resp = match res {
+                Ok(envelope) => serde_json::json!({ "ok": envelope }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        linker
+            .func_wrap("host_service", "call", handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+        linker
+            .func_wrap("host-service", "call", handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+
+        let health_handler = |mut caller: Caller<'_, HostState>, name_ptr: u32, name_len: u32| -> u64 {
+            let res: Result<crate::services::ServiceHealthReport> = (|| {
+                let name = read_string_from_caller(&mut caller, name_ptr, name_len)?;
+                let registry = caller
+                    .data()
+                    .get_service_registry()
+                    .ok_or_else(|| anyhow!("No service registry configured on this chassis"))?;
+
+                let report = run_async(registry.check_service_health(&name))
+                    .ok_or_else(|| anyhow!("Service '{}' not found in registry", name))?;
+                Ok(report)
+            })();
+
+            let resp = match res {
+                Ok(report) => serde_json::json!({ "ok": report }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        linker
+            .func_wrap("host_service", "check_health", health_handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+        linker
+            .func_wrap("host-service", "check-health", health_handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+
         Ok(())
     }
 }
@@ -1689,7 +1937,17 @@ fn run_async<F: std::future::Future<Output = R> + Send, R: Send>(fut: F) -> R {
         if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
             tokio::task::block_in_place(|| handle.block_on(fut))
         } else {
-            std::thread::scope(|s| s.spawn(|| handle.block_on(fut)).join().unwrap())
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    rt.block_on(fut)
+                })
+                .join()
+                .unwrap()
+            })
         }
     } else {
         let rt = tokio::runtime::Builder::new_current_thread()

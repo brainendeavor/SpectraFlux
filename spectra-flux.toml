@@ -127,6 +127,47 @@ timeout_ms = 300000
 offload = "dedicated_worker"
 
 # =============================================================================
+# General Purpose Shared Configuration (Read-only KV for Fluxcells)
+# =============================================================================
+# Injected into the sandboxed host_config environment. Read via Config::get("key").
+# 12-factor override: FLUX__CONFIG__<KEY> (e.g. FLUX__CONFIG__APP_ENV=staging)
+[config]
+app_environment = "development"
+default_page_size = "50"
+
+# =============================================================================
+# Outbound Microservice & API Registry (REST & GraphQL Upstreams)
+# =============================================================================
+# Enables sandboxed fluxcells to invoke microservices by symbolic name without
+# raw socket access or leaking API credentials into .wasm binaries.
+# Consumed via Service::open("name").get/post/put/delete/patch/mutate.
+#
+# Supported service_type: "rest", "gql"
+# 12-factor override: FLUX__SERVICES__<NAME>__URL, FLUX__SERVICES__<NAME>__TIMEOUT_MS
+[services.spectragql]
+service_type = "gql"
+url = "http://127.0.0.1:8000/graphql"
+timeout_ms = 5000
+# health_check_query = "{ __typename }" # Optional: default GraphQL query probe
+# health_check_path = "/.well-known/apollo/server-health" # Optional: dedicated GET health probe
+
+[services.billing]
+service_type = "rest"
+url = "http://127.0.0.1:8080"
+timeout_ms = 10000
+headers = { "X-Client-App" = "spectra-flux" }
+health_check_path = "/v1/status" # Optional: default is "/health"
+# auth_token_env = "BILLING_SERVICE_TOKEN"
+
+# =============================================================================
+# Secondary Message Brokers / Queues (Multi-Broker Dispatch)
+# =============================================================================
+# Additional named brokers available for targeted egress via Broker::named("name").
+# [brokers.analytics_kafka]
+# method = "kafka"
+# addr = "kafka.railway.internal:9092"
+
+# =============================================================================
 # Static Built-in Fluxcells
 # =============================================================================
 # Pre-packaged, out-of-the-box fluxcells bundled with the appliance.

@@ -543,3 +543,50 @@ pub fn handle_lockdown(
         )
     }
 }
+
+pub async fn handle_services_health(
+    registry: Option<&crate::services::ServiceRegistry>,
+) -> Response<Full<bytes::Bytes>> {
+    match registry {
+        Some(reg) => {
+            let report = reg.check_all_health().await;
+            let body = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+            json_response(StatusCode::OK, body)
+        }
+        None => {
+            let empty = serde_json::json!({
+                "status": "healthy",
+                "checked_at": chrono::Utc::now().to_rfc3339(),
+                "total": 0,
+                "healthy": 0,
+                "services": {}
+            });
+            json_response(StatusCode::OK, empty.to_string())
+        }
+    }
+}
+
+pub async fn handle_service_health_single(
+    registry: Option<&crate::services::ServiceRegistry>,
+    service_name: &str,
+) -> Response<Full<bytes::Bytes>> {
+    match registry {
+        Some(reg) => {
+            if let Some(report) = reg.check_service_health(service_name).await {
+                let body = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+                json_response(StatusCode::OK, body)
+            } else {
+                json_response(
+                    StatusCode::NOT_FOUND,
+                    serde_json::json!({ "error": format!("Service '{}' not found", service_name) }).to_string(),
+                )
+            }
+        }
+        None => {
+            json_response(
+                StatusCode::NOT_FOUND,
+                serde_json::json!({ "error": "No service registry configured on this chassis" }).to_string(),
+            )
+        }
+    }
+}

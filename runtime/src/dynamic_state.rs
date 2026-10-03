@@ -16,6 +16,9 @@ pub struct DynamicChassisState {
     pub raw_config: Arc<String>,
     pub config: Arc<FluxConfig>,
     pub mailer_registry: Arc<MailerRegistry>,
+    pub service_registry: Arc<crate::services::ServiceRegistry>,
+    pub config_store: Arc<crate::config::ConfigStore>,
+    pub broker_registry: Arc<crate::broker::BrokerRegistry>,
 }
 
 impl DynamicChassisState {
@@ -31,6 +34,17 @@ impl DynamicChassisState {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         let mailer_registry = Arc::new(MailerRegistry::from_config(&config.mailer));
+        let service_registry = Arc::new(
+            crate::services::ServiceRegistry::from_config(&config.services)
+                .unwrap_or_default(),
+        );
+        let config_store = Arc::new(crate::config::ConfigStore::new(config.config.clone()));
+        let mut broker_reg = crate::broker::BrokerRegistry::new();
+        if config.broker.method == "in_memory" || config.broker.method == "memory" {
+            let (b, _) = crate::broker::InMemoryBroker::new(1024);
+            broker_reg.register("default", Arc::new(b), true);
+        }
+        let broker_registry = Arc::new(broker_reg);
 
         Self {
             version,
@@ -40,7 +54,15 @@ impl DynamicChassisState {
             raw_config: Arc::new(raw_config),
             config: Arc::new(config),
             mailer_registry,
+            service_registry,
+            config_store,
+            broker_registry,
         }
+    }
+
+    pub fn with_broker_registry(mut self, registry: Arc<crate::broker::BrokerRegistry>) -> Self {
+        self.broker_registry = registry;
+        self
     }
 
     pub fn new_from_toml(

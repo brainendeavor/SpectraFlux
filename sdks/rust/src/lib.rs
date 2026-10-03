@@ -7,6 +7,7 @@
 pub mod abi;
 pub mod broker;
 pub mod causal;
+pub mod config;
 pub mod db;
 pub mod dedup;
 pub mod event;
@@ -15,7 +16,12 @@ pub mod http;
 pub mod macros;
 pub mod prelude;
 pub mod redis;
+pub mod service;
 pub mod telemetry;
+
+pub use broker::Broker;
+pub use config::Config;
+pub use service::{Service, ServiceResponse};
 
 use serde::{Deserialize, Serialize};
 

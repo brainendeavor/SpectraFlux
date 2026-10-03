@@ -24,6 +24,12 @@ pub struct FluxConfig {
     #[serde(default)]
     pub database: DatabaseConfig,
     #[serde(default)]
+    pub config: HashMap<String, String>,
+    #[serde(default)]
+    pub services: HashMap<String, ServiceConfig>,
+    #[serde(default)]
+    pub brokers: HashMap<String, BrokerConfig>,
+    #[serde(default)]
     pub gateway_admin_url: Option<String>,
     #[serde(default = "default_profiles")]
     pub profiles: HashMap<String, ExecutionProfileConfig>,
@@ -57,6 +63,9 @@ impl Default for FluxConfig {
             storage: StorageConfig::default(),
             databases: HashMap::new(),
             database: DatabaseConfig::default(),
+            config: HashMap::new(),
+            services: HashMap::new(),
+            brokers: HashMap::new(),
             gateway_admin_url: Some("http://127.0.0.1:8000".to_string()),
             profiles: default_profiles(),
             fluxcells: HashMap::new(),
@@ -221,6 +230,12 @@ impl FluxConfig {
                     cfg.host = h;
                 }
             }
+            // General purpose shared config overrides: FLUX__CONFIG__<KEY> or FLUX_CONFIG_<KEY>
+            for (k, v) in std::env::vars() {
+                if let Some(rest) = k.strip_prefix("FLUX__CONFIG__").or_else(|| k.strip_prefix("FLUX_CONFIG_")) {
+                    cfg.config.insert(rest.to_lowercase(), v);
+                }
+            }
             cfg.sync_storage_tiers();
         };
 
@@ -322,6 +337,9 @@ impl FluxConfig {
             storage: StorageConfig::default(),
             databases: HashMap::new(),
             database: DatabaseConfig::default(),
+            config: HashMap::new(),
+            services: HashMap::new(),
+            brokers: HashMap::new(),
             gateway_admin_url: Some("http://127.0.0.1:8000".to_string()),
             profiles: default_profiles(),
             fluxcells: default_fluxcells(),
@@ -650,6 +668,111 @@ impl Default for DatabaseConfig {
             auto_migrate: std::env::var("FLUX__DATABASE__AUTO_MIGRATE")
                 .map(|v| v != "false" && v != "0")
                 .unwrap_or(true),
+        }
+    }
+}
+
+/// In-memory read-only shared configuration store for sandboxed fluxcells
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConfigStore {
+    entries: HashMap<String, String>,
+}
+
+impl ConfigStore {
+    pub fn new(entries: HashMap<String, String>) -> Self {
+        Self { entries }
+    }
+
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.entries.get(key).cloned()
+    }
+
+    pub fn list(&self) -> HashMap<String, String> {
+        self.entries.clone()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceType {
+    Rest,
+    #[serde(alias = "graphql")]
+    Gql,
+}
+
+impl Default for ServiceType {
+    fn default() -> Self {
+        Self::Rest
+    }
+}
+
+fn default_service_type() -> ServiceType {
+    ServiceType::Rest
+}
+
+fn default_service_timeout_ms() -> u64 {
+    10_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServiceCircuitBreakerConfig {
+    #[serde(default = "default_service_consecutive_failures")]
+    pub consecutive_failure_threshold: u32,
+    #[serde(default = "default_service_cooloff_ms")]
+    pub cooloff_duration_ms: u64,
+}
+
+fn default_service_consecutive_failures() -> u32 {
+    5
+}
+
+fn default_service_cooloff_ms() -> u64 {
+    15_000
+}
+
+impl Default for ServiceCircuitBreakerConfig {
+    fn default() -> Self {
+        Self {
+            consecutive_failure_threshold: default_service_consecutive_failures(),
+            cooloff_duration_ms: default_service_cooloff_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServiceConfig {
+    pub url: String,
+    #[serde(default = "default_service_type")]
+    pub service_type: ServiceType,
+    #[serde(default = "default_service_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub auth_token_env: Option<String>,
+    #[serde(default)]
+    pub circuit_breaker: Option<ServiceCircuitBreakerConfig>,
+    #[serde(default)]
+    pub health_check_path: Option<String>,
+    #[serde(default)]
+    pub health_check_query: Option<String>,
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            service_type: ServiceType::Rest,
+            timeout_ms: default_service_timeout_ms(),
+            headers: HashMap::new(),
+            auth_token_env: None,
+            circuit_breaker: None,
+            health_check_path: None,
+            health_check_query: None,
         }
     }
 }

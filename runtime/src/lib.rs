@@ -11,3 +11,4 @@ pub mod storage;
 pub mod telemetry;
 pub mod wasm;
 pub mod runner;
+pub mod services;

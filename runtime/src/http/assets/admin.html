@@ -287,7 +287,7 @@
     }
 
     /* Shortcuts Modal */
-    #shortcutsModalBackdrop, #devUploadModalBackdrop {
+    #shortcutsModalBackdrop, #devUploadModalBackdrop, #serviceRawResponseBackdrop {
       position: fixed;
       top: 0; left: 0; right: 0; bottom: 0;
       background: rgba(0, 0, 0, 0.65);
@@ -295,12 +295,12 @@
       z-index: 1099;
       display: none;
     }
-    #shortcutsModal, #devUploadModal {
+    #shortcutsModal, #devUploadModal, #serviceRawResponseModal {
       position: fixed;
       top: 50%; left: 50%;
       transform: translate(-50%, -50%);
-      width: 660px;
-      height: 540px;
+      width: 720px;
+      height: 560px;
       max-width: 95vw;
       max-height: 90vh;
       background: #111827;
@@ -649,6 +649,7 @@
     </button>
     <button class="tab-btn" id="tabBtn-logs" onclick="switchTab('logs')">📜 Live Logs</button>
     <button class="tab-btn" id="tabBtn-fluxcells" onclick="switchTab('fluxcells')">🚀 Fluxcells &amp; Routes</button>
+    <button class="tab-btn" id="tabBtn-services" onclick="switchTab('services')">🌐 Microservices &amp; Health</button>
     <button class="tab-btn" id="tabBtn-checkpoints" onclick="switchTab('checkpoints')">💾 Step Checkpoints</button>
     <button class="tab-btn" id="tabBtn-config" onclick="switchTab('config')">⚙️ Chassis &amp; Config</button>
   </div>
@@ -1059,6 +1060,85 @@
     </div>
   </div>
 
+  <!-- 6. Microservices & Health Probes Tab -->
+  <div id="tab-services" style="display: none;">
+    <div class="stat-card" style="margin-bottom: 1.5rem;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.75rem;">
+        <div>
+          <h3 style="font-size: 1rem; color: var(--accent); font-weight: 700; display: flex; align-items: center; gap: 0.5rem;">
+            <span>🌐 Downstream Microservices &amp; Health Probes</span>
+            <span class="badge badge-info" id="servicesCountBadge">-- Services</span>
+          </h3>
+          <p style="color: var(--text-muted); font-size: 0.8125rem; margin-top: 0.25rem;">
+            Registered downstream REST and GraphQL microservices (<code style="color: var(--accent);">[services.&lt;name&gt;]</code>). Monitored with connection pooling, circuit breakers, SSRF shields, and active probe healing.
+          </p>
+        </div>
+        <div style="display: flex; gap: 0.5rem; align-items: center;">
+          <span id="servicesOverallStatusBadge" class="badge badge-ok">HEALTHY</span>
+          <button class="btn btn-sm" onclick="runServicesHealthCheck()">🔄 Probe Health Now</button>
+        </div>
+      </div>
+      <div class="table-container">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th>Type</th>
+              <th>Endpoint &amp; Probe Path</th>
+              <th>Circuit Breaker</th>
+              <th>Health Status</th>
+              <th>Latency / HTTP</th>
+              <th>Probe Response</th>
+            </tr>
+          </thead>
+          <tbody id="servicesTableBody">
+            <tr><td colspan="7" style="color: var(--text-muted); padding: 1.25rem; text-align: center;">Loading microservices...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Microservice Raw Probe Response Modal -->
+  <div id="serviceRawResponseBackdrop" onclick="closeServiceRawModal()"></div>
+  <div id="serviceRawResponseModal">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border);">
+      <div style="display: flex; align-items: center; gap: 0.6rem;">
+        <span style="font-size: 1.25rem;">🔍</span>
+        <div>
+          <h3 id="serviceModalTitle" style="font-size: 1.1rem; color: #fff; margin: 0;">Service Raw Health Response</h3>
+          <div id="serviceModalSubtitle" style="font-size: 0.75rem; color: var(--text-muted); font-family: monospace;">-</div>
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 0.5rem;">
+        <span id="serviceModalStatusBadge" class="badge badge-ok">HEALTHY</span>
+        <button class="drawer-close" onclick="closeServiceRawModal()">&times;</button>
+      </div>
+    </div>
+
+    <!-- Metadata bar -->
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; font-size: 0.8rem; color: var(--text-muted); flex-wrap: wrap; gap: 0.5rem;">
+      <div style="display: flex; gap: 1rem; align-items: center;">
+        <span>Latency: <strong id="serviceModalLatency" style="color: var(--accent);">-- ms</strong></span>
+        <span>HTTP: <strong id="serviceModalHttp" style="color: #fff;">--</strong></span>
+        <span>Circuit: <strong id="serviceModalCircuit" style="color: var(--success);">--</strong></span>
+      </div>
+      <button class="btn btn-secondary btn-sm" onclick="copyServiceRawResponse()">📋 Copy Response</button>
+    </div>
+
+    <!-- Error message if present -->
+    <div id="serviceModalErrorBox" style="display: none; background: rgba(248, 113, 113, 0.1); border: 1px solid var(--error); border-radius: 0.5rem; padding: 0.6rem 0.85rem; margin-bottom: 0.75rem; font-size: 0.825rem; color: var(--error);"></div>
+
+    <!-- Raw Body Monospace Box -->
+    <div style="flex: 1; min-height: 0; background: #050911; border: 1px solid var(--border); border-radius: 0.5rem; overflow: hidden; display: flex; flex-direction: column;">
+      <div style="padding: 0.4rem 0.75rem; background: #0c1220; border-bottom: 1px solid var(--border); font-size: 0.75rem; color: var(--text-muted); font-weight: 600; display: flex; justify-content: space-between;">
+        <span>BODY PAYLOAD</span>
+        <span id="serviceModalBodyFormat" style="font-size: 0.7rem; color: var(--accent);">JSON</span>
+      </div>
+      <pre id="serviceModalBodyPre" style="flex: 1; overflow: auto; padding: 0.85rem; margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.8125rem; line-height: 1.45; color: #a5f3fc; white-space: pre-wrap; word-break: break-all;"></pre>
+    </div>
+  </div>
+
   <!-- Help & Shortcuts Cheatsheet Modal -->
   <div id="shortcutsModalBackdrop" onclick="toggleShortcutsModal(false)"></div>
   <div id="shortcutsModal">
@@ -1245,8 +1325,12 @@
       document.getElementById('tab-traces').style.display = tab === 'traces' ? 'block' : 'none';
       document.getElementById('tab-logs').style.display = tab === 'logs' ? 'block' : 'none';
       document.getElementById('tab-fluxcells').style.display = tab === 'fluxcells' ? 'block' : 'none';
+      document.getElementById('tab-services').style.display = tab === 'services' ? 'block' : 'none';
       document.getElementById('tab-checkpoints').style.display = tab === 'checkpoints' ? 'block' : 'none';
       document.getElementById('tab-config').style.display = tab === 'config' ? 'block' : 'none';
+      if (tab === 'services') {
+        fetchServicesHealth();
+      }
     }
 
     function toggleShortcutsModal(show) {
@@ -1412,6 +1496,11 @@
           closeDevUploadModal();
           return;
         }
+        const svcModal = document.getElementById('serviceRawResponseModal');
+        if (svcModal && svcModal.style.display === 'flex') {
+          closeServiceRawModal();
+          return;
+        }
         const drawer = document.getElementById('traceDrawer');
         if (drawer && drawer.classList.contains('open')) {
           closeTraceDrawer();
@@ -1542,11 +1631,12 @@
 
     async function fetchData() {
       try {
-        const [overviewRes, logsRes, tracesRes, deployerRes] = await Promise.all([
+        const [overviewRes, logsRes, tracesRes, deployerRes, servicesRes] = await Promise.all([
           fetch('/admin/api/v1/overview').catch(e => ({ ok: false, error: e })),
           fetch('/admin/api/v1/logs').catch(e => ({ ok: false, error: e })),
           fetch('/admin/api/v1/traces?limit=100').catch(e => ({ ok: false, error: e })),
-          fetch('/_flux/deployer/status').catch(e => ({ ok: false, error: e }))
+          fetch('/_flux/deployer/status').catch(e => ({ ok: false, error: e })),
+          fetch('/_flux/services/health').catch(e => ({ ok: false, error: e }))
         ]);
 
         let deployerData = null;
@@ -1557,6 +1647,14 @@
             for (const c of deployerData.fluxcells) {
               deployerMap[c.name] = c;
             }
+          }
+        }
+
+        if (servicesRes && servicesRes.ok) {
+          const sData = await servicesRes.json().catch(() => null);
+          if (sData) {
+            latestServicesHealth = sData;
+            renderServicesTable(sData);
           }
         }
 
@@ -2739,6 +2837,182 @@ accent_color = "#38bdf8"
 
     function escapeHtml(s) {
       return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    let latestServicesHealth = {};
+    let activeRawServiceResponse = '';
+
+    async function fetchServicesHealth() {
+      try {
+        const res = await fetch('/_flux/services/health');
+        if (!res.ok) return;
+        const data = await res.json();
+        latestServicesHealth = data;
+        renderServicesTable(data);
+      } catch (e) {
+        console.error("Failed to fetch services health:", e);
+      }
+    }
+
+    async function runServicesHealthCheck() {
+      const btn = event?.target;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ Probing...";
+      }
+      await fetchServicesHealth();
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "🔄 Probe Health Now";
+      }
+    }
+
+    function renderServicesTable(data) {
+      const tbody = document.getElementById('servicesTableBody');
+      const countBadge = document.getElementById('servicesCountBadge');
+      const statusBadge = document.getElementById('servicesOverallStatusBadge');
+      if (!tbody) return;
+
+      const services = data?.services || {};
+      const serviceNames = Object.keys(services).sort();
+
+      if (countBadge) countBadge.textContent = `${serviceNames.length} Services`;
+      if (statusBadge) {
+        const status = (data?.status || 'HEALTHY').toUpperCase();
+        statusBadge.className = 'badge ' + (status === 'HEALTHY' ? 'badge-ok' : (status === 'DEGRADED' ? 'badge-warn' : 'badge-error'));
+        statusBadge.textContent = `${status} (${data?.healthy || 0}/${data?.total || serviceNames.length})`;
+      }
+
+      if (serviceNames.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" style="color: var(--text-muted); padding: 1.25rem; text-align: center;">No microservices registered in spectra-flux.toml ([services])</td></tr>';
+        return;
+      }
+
+      let html = '';
+      for (const name of serviceNames) {
+        const svc = services[name];
+        const typeBadge = svc.service_type === 'gql' ? '<span class="badge badge-purple">GRAPHQL</span>' : '<span class="badge badge-info">REST</span>';
+
+        let cbBadge = '<span class="badge badge-ok">CLOSED</span>';
+        if (svc.circuit_breaker === 'open') {
+          cbBadge = '<span class="badge badge-error">OPEN (BLOCKED)</span>';
+        } else if (svc.circuit_breaker === 'halfopen' || svc.circuit_breaker === 'half_open') {
+          cbBadge = '<span class="badge badge-warn">HALF-OPEN</span>';
+        }
+
+        const st = (svc.status || 'healthy').toLowerCase();
+        let stBadge = '<span class="badge badge-ok">HEALTHY</span>';
+        if (st === 'degraded') stBadge = '<span class="badge badge-warn">DEGRADED</span>';
+        else if (st === 'unhealthy') stBadge = '<span class="badge badge-error">UNHEALTHY</span>';
+
+        const httpText = svc.http_status ? `HTTP ${svc.http_status}` : (svc.error ? 'ERR' : '--');
+        const latencyText = `${svc.latency_ms || 0}ms`;
+
+        let responseCell = '<span style="color: var(--text-muted); font-size: 0.8rem;">None</span>';
+        if (svc.raw_response) {
+          responseCell = `
+            <div style="display: flex; align-items: center; gap: 0.4rem;">
+              <span class="tab-info-container" onclick="showServiceRawResponse('${escapeHtml(name)}')">
+                <span class="badge badge-info" style="cursor: pointer; font-size: 0.7rem;">👁️ Preview</span>
+                <span class="info-tooltip-popover" style="max-height: 180px; overflow: auto; width: 340px; font-family: monospace; font-size: 11px;">
+                  ${escapeHtml(svc.raw_response)}
+                </span>
+              </span>
+              <button class="btn btn-secondary btn-sm" onclick="showServiceRawResponse('${escapeHtml(name)}')" style="font-size: 0.75rem; padding: 2px 8px;">Inspect</button>
+            </div>
+          `;
+        } else if (svc.error) {
+          responseCell = `
+            <span class="tab-info-container">
+              <span class="badge badge-error" style="cursor: pointer; font-size: 0.7rem;">⚠️ Error</span>
+              <span class="info-tooltip-popover" style="width: 300px; color: var(--error);">
+                ${escapeHtml(svc.error)}
+              </span>
+            </span>
+          `;
+        }
+
+        html += `
+          <tr>
+            <td style="font-weight: 700; color: #fff;">⚡ ${escapeHtml(name)}</td>
+            <td>${typeBadge}</td>
+            <td><code style="font-size: 0.8rem; word-break: break-all;">${escapeHtml(svc.endpoint || '')}</code></td>
+            <td>${cbBadge}</td>
+            <td>${stBadge}</td>
+            <td><span style="font-size: 0.825rem;">${httpText} · <strong style="color: var(--accent);">${latencyText}</strong></span></td>
+            <td>${responseCell}</td>
+          </tr>
+        `;
+      }
+      tbody.innerHTML = html;
+    }
+
+    function showServiceRawResponse(name) {
+      const svc = latestServicesHealth?.services?.[name];
+      if (!svc) return;
+
+      const modal = document.getElementById('serviceRawResponseModal');
+      const backdrop = document.getElementById('serviceRawResponseBackdrop');
+      if (!modal || !backdrop) return;
+
+      document.getElementById('serviceModalTitle').textContent = `⚡ ${name}`;
+      document.getElementById('serviceModalSubtitle').textContent = svc.endpoint || '';
+
+      const statusBadge = document.getElementById('serviceModalStatusBadge');
+      const st = (svc.status || 'healthy').toUpperCase();
+      statusBadge.className = 'badge ' + (st === 'HEALTHY' ? 'badge-ok' : (st === 'DEGRADED' ? 'badge-warn' : 'badge-error'));
+      statusBadge.textContent = st;
+
+      document.getElementById('serviceModalLatency').textContent = `${svc.latency_ms || 0} ms`;
+      document.getElementById('serviceModalHttp').textContent = svc.http_status ? `HTTP ${svc.http_status}` : 'None';
+      document.getElementById('serviceModalCircuit').textContent = (svc.circuit_breaker || 'closed').toUpperCase();
+
+      const errBox = document.getElementById('serviceModalErrorBox');
+      if (svc.error) {
+        errBox.style.display = 'block';
+        errBox.textContent = `Error: ${svc.error}`;
+      } else {
+        errBox.style.display = 'none';
+      }
+
+      const raw = svc.raw_response || svc.error || '(empty response)';
+      activeRawServiceResponse = raw;
+
+      let formatted = raw;
+      let isJson = false;
+      try {
+        const parsed = JSON.parse(raw);
+        formatted = JSON.stringify(parsed, null, 2);
+        isJson = true;
+      } catch (_) {}
+
+      document.getElementById('serviceModalBodyFormat').textContent = isJson ? 'JSON (Formatted)' : 'RAW TEXT';
+      document.getElementById('serviceModalBodyPre').textContent = formatted;
+
+      modal.style.display = 'flex';
+      backdrop.style.display = 'block';
+    }
+
+    function closeServiceRawModal() {
+      const modal = document.getElementById('serviceRawResponseModal');
+      const backdrop = document.getElementById('serviceRawResponseBackdrop');
+      if (modal) modal.style.display = 'none';
+      if (backdrop) backdrop.style.display = 'none';
+    }
+
+    function copyServiceRawResponse() {
+      if (!activeRawServiceResponse) return;
+      navigator.clipboard.writeText(activeRawServiceResponse).then(() => {
+        alert("Raw response copied to clipboard!");
+      }).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = activeRawServiceResponse;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        alert("Raw response copied to clipboard!");
+      });
     }
 
     setInterval(() => {

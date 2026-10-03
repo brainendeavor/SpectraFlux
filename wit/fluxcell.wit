@@ -72,6 +72,16 @@ world fluxcell-guest {
 
     import host-broker: interface {
         publish: func(topic: string, payload-json: string) -> bool;
+        publish-to: func(broker: string, topic: string, payload-json: string) -> bool;
+    };
+
+    import host-config: interface {
+        get: func(key: string) -> option<string>;
+    };
+
+    import host-service: interface {
+        call: func(request-json: string) -> result<string, string>;
+        check-health: func(service-name: string) -> result<string, string>;
     };
 
     import host-db: interface {

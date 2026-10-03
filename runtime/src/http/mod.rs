@@ -508,6 +508,26 @@ where
         return Ok(handlers::admin::handle_lockdown(deployer.as_ref()));
     }
 
+    // 2.1 Service Health Probes
+    if (path == "/_flux/services/health" || path == "/admin/api/v1/services/health") && method == "GET" {
+        let registry = dynamic_state
+            .as_ref()
+            .map(|ds| ds.load().service_registry.clone());
+        return Ok(handlers::admin::handle_services_health(registry.as_deref()).await);
+    }
+    if (path.starts_with("/_flux/services/health/") || path.starts_with("/admin/api/v1/services/health/")) && method == "GET" {
+        let prefix = if path.starts_with("/_flux/services/health/") {
+            "/_flux/services/health/"
+        } else {
+            "/admin/api/v1/services/health/"
+        };
+        let svc_name = path.strip_prefix(prefix).unwrap_or("").trim_matches('/');
+        let registry = dynamic_state
+            .as_ref()
+            .map(|ds| ds.load().service_registry.clone());
+        return Ok(handlers::admin::handle_service_health_single(registry.as_deref(), svc_name).await);
+    }
+
     // 3. Deployer Subsystem
     if path == "/_flux/deployer/status" && method == "GET" {
         return Ok(handlers::deployer::handle_status(deployer.as_ref()));

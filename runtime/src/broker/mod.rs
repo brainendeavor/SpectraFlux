@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use futures_util::Stream;
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -180,6 +181,78 @@ pub async fn create_broker(
             Ok(Arc::new(adapter))
         }
         other => Err(anyhow!("Unsupported broker method: '{}'", other)),
+    }
+}
+
+/// Registry of configured message brokers for multi-queue and multi-broker outbound dispatch
+pub struct BrokerRegistry {
+    brokers: HashMap<String, Arc<dyn BrokerConsumerAdapter>>,
+    default_broker: Option<Arc<dyn BrokerConsumerAdapter>>,
+}
+
+impl BrokerRegistry {
+    pub fn new() -> Self {
+        Self {
+            brokers: HashMap::new(),
+            default_broker: None,
+        }
+    }
+
+    pub fn register(&mut self, name: &str, broker: Arc<dyn BrokerConsumerAdapter>, is_default: bool) {
+        self.brokers.insert(name.to_string(), broker.clone());
+        if is_default || self.default_broker.is_none() || name == "default" {
+            self.default_broker = Some(broker);
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<dyn BrokerConsumerAdapter>> {
+        if name.is_empty() || name == "default" {
+            self.default_broker.clone()
+        } else {
+            self.brokers.get(name).cloned()
+        }
+    }
+
+    pub fn list(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.brokers.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.brokers.is_empty() && self.default_broker.is_none()
+    }
+
+    pub async fn publish(&self, topic: &str, payload: &[u8]) -> Result<()> {
+        let broker = self
+            .default_broker
+            .as_ref()
+            .ok_or_else(|| anyhow!("No default broker configured on this chassis"))?;
+        broker.publish(topic, payload).await
+    }
+
+    pub async fn publish_to(&self, broker_name: &str, topic: &str, payload: &[u8]) -> Result<()> {
+        if broker_name.is_empty() || broker_name == "default" {
+            return self.publish(topic, payload).await;
+        }
+        let broker = self
+            .get(broker_name)
+            .ok_or_else(|| anyhow!("Broker '{}' not found in chassis registry", broker_name))?;
+        broker.publish(topic, payload).await
+    }
+}
+
+impl Default for BrokerRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for BrokerRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrokerRegistry")
+            .field("brokers", &self.list())
+            .finish()
     }
 }
 

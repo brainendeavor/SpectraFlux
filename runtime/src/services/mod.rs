@@ -1,0 +1,639 @@
+pub use crate::config::{ServiceCircuitBreakerConfig, ServiceConfig, ServiceType};
+use crate::wasm::{CircuitBreakerConfig, CircuitPermission, WasmCircuitBreaker};
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Serialized HTTP request envelope dispatched across the guest-host WASM boundary
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceRequestEnvelope {
+    pub service: String,
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// Serialized HTTP response envelope marshaled back to the guest WASM memory
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServiceResponseEnvelope {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+/// Health state of a downstream microservice
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthState {
+    Healthy,
+    Degraded,
+    Unhealthy,
+}
+
+/// Detailed health check report for an individual microservice
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceHealthReport {
+    pub name: String,
+    pub status: HealthState,
+    pub service_type: ServiceType,
+    pub endpoint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    pub latency_ms: u64,
+    pub circuit_breaker: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_response: Option<String>,
+}
+
+/// Aggregated health check report across all registered microservices
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServicesHealthReport {
+    pub status: HealthState,
+    pub checked_at: String,
+    pub total: usize,
+    pub healthy: usize,
+    pub services: HashMap<String, ServiceHealthReport>,
+}
+
+/// A configured, pooled downstream microservice client
+pub struct RegisteredService {
+    pub name: String,
+    pub config: ServiceConfig,
+    pub client: reqwest::Client,
+    pub circuit_breaker: Arc<WasmCircuitBreaker>,
+}
+
+impl RegisteredService {
+    pub fn new(name: impl Into<String>, config: ServiceConfig) -> Result<Self> {
+        let name_str = name.into();
+        let timeout = Duration::from_millis(config.timeout_ms.max(10));
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .build()
+            .map_err(|e| anyhow!("Failed to build HTTP client for service '{}': {}", name_str, e))?;
+
+        let cb_config = if let Some(ref cb) = config.circuit_breaker {
+            CircuitBreakerConfig {
+                consecutive_failure_threshold: cb.consecutive_failure_threshold.max(1),
+                cooloff_duration: Duration::from_millis(cb.cooloff_duration_ms.max(100)),
+            }
+        } else {
+            CircuitBreakerConfig::default()
+        };
+
+        let circuit_breaker = Arc::new(WasmCircuitBreaker::new(cb_config));
+
+        Ok(Self {
+            name: name_str,
+            config,
+            client,
+            circuit_breaker,
+        })
+    }
+
+    /// Executes an outbound HTTP request to this microservice upstream
+    pub async fn execute_call(
+        &self,
+        method_str: &str,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body_opt: Option<&str>,
+    ) -> Result<ServiceResponseEnvelope> {
+        // 1. Circuit breaker gate
+        match self.circuit_breaker.can_execute() {
+            CircuitPermission::Allow | CircuitPermission::Probe => {}
+            CircuitPermission::Denied => {
+                return Err(anyhow!("Circuit breaker is OPEN for service '{}'", self.name));
+            }
+        }
+
+        // 2. Build target URL
+        let clean_base = self.config.url.trim_end_matches('/');
+        let clean_path = if path.starts_with('/') {
+            path.to_string()
+        } else if path.is_empty() {
+            String::new()
+        } else {
+            format!("/{}", path)
+        };
+        let full_url = format!("{}{}", clean_base, clean_path);
+
+        // 3. Security validation: block cloud metadata & invalid addresses
+        let parsed_url = reqwest::Url::parse(&full_url)
+            .map_err(|e| anyhow!("Invalid URL '{}' for service '{}': {}", full_url, self.name, e))?;
+
+        if let Some(host) = parsed_url.host_str() {
+            if is_cloud_metadata_host(host) {
+                return Err(anyhow!(
+                    "Security violation: access to cloud metadata host '{}' is blocked",
+                    host
+                ));
+            }
+        }
+
+        // 4. Map HTTP method
+        let method = match method_str.to_uppercase().as_str() {
+            "GET" => reqwest::Method::GET,
+            "POST" => reqwest::Method::POST,
+            "PUT" => reqwest::Method::PUT,
+            "DELETE" => reqwest::Method::DELETE,
+            "PATCH" => reqwest::Method::PATCH,
+            "HEAD" => reqwest::Method::HEAD,
+            other => {
+                return Err(anyhow!("Unsupported HTTP method '{}'", other));
+            }
+        };
+
+        // 5. Construct request
+        let mut req_builder = self.client.request(method, parsed_url);
+
+        // Default headers from service configuration
+        for (k, v) in &self.config.headers {
+            req_builder = req_builder.header(k, v);
+        }
+
+        // Secret injection from 12-factor environment variable
+        if let Some(ref env_var) = self.config.auth_token_env {
+            if let Ok(token) = std::env::var(env_var) {
+                let trimmed = token.trim();
+                if !trimmed.is_empty() {
+                    req_builder = req_builder.header("Authorization", format!("Bearer {}", trimmed));
+                }
+            }
+        }
+
+        // Extra headers from caller (can override defaults)
+        for (k, v) in extra_headers {
+            req_builder = req_builder.header(*k, *v);
+        }
+
+        // Body payload
+        if let Some(body_content) = body_opt {
+            req_builder = req_builder.body(body_content.to_string());
+        }
+
+        // 6. Send request
+        let response_result = req_builder.send().await;
+        match response_result {
+            Ok(resp) => {
+                let status_code = resp.status().as_u16();
+                let mut resp_headers = Vec::new();
+                for (k, v) in resp.headers() {
+                    if let Ok(v_str) = v.to_str() {
+                        resp_headers.push((k.as_str().to_string(), v_str.to_string()));
+                    }
+                }
+                let body_str = resp.text().await.unwrap_or_default();
+
+                if status_code >= 500 {
+                    self.circuit_breaker.record_failure();
+                } else {
+                    self.circuit_breaker.record_success();
+                }
+
+                Ok(ServiceResponseEnvelope {
+                    status: status_code,
+                    headers: resp_headers,
+                    body: body_str,
+                })
+            }
+            Err(e) => {
+                self.circuit_breaker.record_failure();
+                Err(anyhow!("HTTP invocation failed for service '{}': {:#}", self.name, e))
+            }
+        }
+    }
+
+    /// Executes a health check probe against this microservice upstream
+    pub async fn check_health(&self) -> ServiceHealthReport {
+        let start = std::time::Instant::now();
+        let (method, parsed_url, body_opt, probe_endpoint) = match self.config.service_type {
+            ServiceType::Rest => {
+                let path = self.config.health_check_path.as_deref().unwrap_or("/health");
+                let clean_base = self.config.url.trim_end_matches('/');
+                let clean_path = if path.starts_with('/') {
+                    path.to_string()
+                } else if path.is_empty() {
+                    String::new()
+                } else {
+                    format!("/{}", path)
+                };
+                let full_url = format!("{}{}", clean_base, clean_path);
+                match reqwest::Url::parse(&full_url) {
+                    Ok(u) => (reqwest::Method::GET, u, None, full_url),
+                    Err(e) => {
+                        return ServiceHealthReport {
+                            name: self.name.clone(),
+                            status: HealthState::Unhealthy,
+                            service_type: self.config.service_type,
+                            endpoint: full_url,
+                            http_status: None,
+                            latency_ms: start.elapsed().as_millis() as u64,
+                            circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                            error: Some(format!("Invalid URL: {}", e)),
+                            raw_response: None,
+                        };
+                    }
+                }
+            }
+            ServiceType::Gql => {
+                if let Some(ref path) = self.config.health_check_path {
+                    let clean_base = self.config.url.trim_end_matches('/');
+                    let clean_path = if path.starts_with('/') {
+                        path.to_string()
+                    } else if path.is_empty() {
+                        String::new()
+                    } else {
+                        format!("/{}", path)
+                    };
+                    let full_url = format!("{}{}", clean_base, clean_path);
+                    match reqwest::Url::parse(&full_url) {
+                        Ok(u) => (reqwest::Method::GET, u, None, full_url),
+                        Err(e) => {
+                            return ServiceHealthReport {
+                                name: self.name.clone(),
+                                status: HealthState::Unhealthy,
+                                service_type: self.config.service_type,
+                                endpoint: full_url,
+                                http_status: None,
+                                latency_ms: start.elapsed().as_millis() as u64,
+                                circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                                error: Some(format!("Invalid URL: {}", e)),
+                                raw_response: None,
+                            };
+                        }
+                    }
+                } else {
+                    let full_url = self.config.url.clone();
+                    let query_str = self
+                        .config
+                        .health_check_query
+                        .as_deref()
+                        .unwrap_or("{ __typename }");
+                    let body = serde_json::json!({ "query": query_str }).to_string();
+                    match reqwest::Url::parse(&full_url) {
+                        Ok(u) => (reqwest::Method::POST, u, Some(body), full_url),
+                        Err(e) => {
+                            return ServiceHealthReport {
+                                name: self.name.clone(),
+                                status: HealthState::Unhealthy,
+                                service_type: self.config.service_type,
+                                endpoint: full_url,
+                                http_status: None,
+                                latency_ms: start.elapsed().as_millis() as u64,
+                                circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                                error: Some(format!("Invalid URL: {}", e)),
+                                raw_response: None,
+                            };
+                        }
+                    }
+                }
+            }
+        };
+
+        // SSRF check on probe target
+        if let Some(host) = parsed_url.host_str() {
+            if is_cloud_metadata_host(host) {
+                return ServiceHealthReport {
+                    name: self.name.clone(),
+                    status: HealthState::Unhealthy,
+                    service_type: self.config.service_type,
+                    endpoint: probe_endpoint,
+                    http_status: None,
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                    error: Some(format!("Security violation: access to cloud metadata host '{}' is blocked", host)),
+                    raw_response: None,
+                };
+            }
+        }
+
+        // Build probe request
+        let mut req_builder = self.client.request(method.clone(), parsed_url);
+        for (k, v) in &self.config.headers {
+            req_builder = req_builder.header(k, v);
+        }
+        if let Some(ref env_var) = self.config.auth_token_env {
+            if let Ok(token) = std::env::var(env_var) {
+                let trimmed = token.trim();
+                if !trimmed.is_empty() {
+                    req_builder = req_builder.header("Authorization", format!("Bearer {}", trimmed));
+                }
+            }
+        }
+        if method == reqwest::Method::POST {
+            req_builder = req_builder.header("Content-Type", "application/json");
+        }
+        if let Some(ref b) = body_opt {
+            req_builder = req_builder.body(b.clone());
+        }
+
+        // Send probe
+        let resp_res = req_builder.send().await;
+        let latency_ms = start.elapsed().as_millis() as u64;
+
+        match resp_res {
+            Ok(resp) => {
+                let status_code = resp.status().as_u16();
+                let body_text = resp.text().await.unwrap_or_default();
+                let raw_resp = if body_text.is_empty() {
+                    None
+                } else if body_text.len() > 16384 {
+                    Some(format!("{}... [truncated]", &body_text[..16384]))
+                } else {
+                    Some(body_text.clone())
+                };
+
+                if (200..=299).contains(&status_code) {
+                    if self.config.service_type == ServiceType::Gql && body_opt.is_some() {
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body_text) {
+                            if json.get("data").is_some() {
+                                self.circuit_breaker.record_success();
+                                return ServiceHealthReport {
+                                    name: self.name.clone(),
+                                    status: HealthState::Healthy,
+                                    service_type: self.config.service_type,
+                                    endpoint: probe_endpoint,
+                                    http_status: Some(status_code),
+                                    latency_ms,
+                                    circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                                    error: None,
+                                    raw_response: raw_resp,
+                                };
+                            } else if let Some(errors) = json.get("errors") {
+                                return ServiceHealthReport {
+                                    name: self.name.clone(),
+                                    status: HealthState::Degraded,
+                                    service_type: self.config.service_type,
+                                    endpoint: probe_endpoint,
+                                    http_status: Some(status_code),
+                                    latency_ms,
+                                    circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                                    error: Some(format!("GraphQL probe returned errors: {}", errors)),
+                                    raw_response: raw_resp,
+                                };
+                            }
+                        }
+                    }
+
+                    self.circuit_breaker.record_success();
+                    ServiceHealthReport {
+                        name: self.name.clone(),
+                        status: HealthState::Healthy,
+                        service_type: self.config.service_type,
+                        endpoint: probe_endpoint,
+                        http_status: Some(status_code),
+                        latency_ms,
+                        circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                        error: None,
+                        raw_response: raw_resp,
+                    }
+                } else if (400..=499).contains(&status_code) {
+                    ServiceHealthReport {
+                        name: self.name.clone(),
+                        status: HealthState::Degraded,
+                        service_type: self.config.service_type,
+                        endpoint: probe_endpoint,
+                        http_status: Some(status_code),
+                        latency_ms,
+                        circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                        error: Some(format!("HTTP {}", status_code)),
+                        raw_response: raw_resp,
+                    }
+                } else {
+                    ServiceHealthReport {
+                        name: self.name.clone(),
+                        status: HealthState::Unhealthy,
+                        service_type: self.config.service_type,
+                        endpoint: probe_endpoint,
+                        http_status: Some(status_code),
+                        latency_ms,
+                        circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                        error: Some(format!("HTTP {}", status_code)),
+                        raw_response: raw_resp,
+                    }
+                }
+            }
+            Err(e) => {
+                ServiceHealthReport {
+                    name: self.name.clone(),
+                    status: HealthState::Unhealthy,
+                    service_type: self.config.service_type,
+                    endpoint: probe_endpoint,
+                    http_status: None,
+                    latency_ms,
+                    circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                    error: Some(format!("{:#}", e)),
+                    raw_response: None,
+                }
+            }
+        }
+    }
+}
+
+/// Central registry of configured, pooled downstream microservices
+pub struct ServiceRegistry {
+    services: HashMap<String, Arc<RegisteredService>>,
+}
+
+impl ServiceRegistry {
+    pub fn new(services: HashMap<String, Arc<RegisteredService>>) -> Self {
+        Self { services }
+    }
+
+    pub fn from_config(config_map: &HashMap<String, ServiceConfig>) -> Result<Self> {
+        let mut services = HashMap::new();
+        for (name, cfg) in config_map {
+            let registered = RegisteredService::new(name, cfg.clone())?;
+            services.insert(name.clone(), Arc::new(registered));
+        }
+        Ok(Self { services })
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<RegisteredService>> {
+        self.services.get(name).cloned()
+    }
+
+    pub fn list(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.services.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.services.is_empty()
+    }
+
+    pub async fn call(&self, req: &ServiceRequestEnvelope) -> Result<ServiceResponseEnvelope> {
+        let svc = self
+            .get(&req.service)
+            .ok_or_else(|| anyhow!("Service '{}' not found in chassis registry", req.service))?;
+
+        let header_refs: Vec<(&str, &str)> = req
+            .headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+
+        svc.execute_call(
+            &req.method,
+            &req.path,
+            &header_refs,
+            req.body.as_deref(),
+        )
+        .await
+    }
+
+    pub async fn check_service_health(&self, name: &str) -> Option<ServiceHealthReport> {
+        if let Some(svc) = self.get(name) {
+            Some(svc.check_health().await)
+        } else {
+            None
+        }
+    }
+
+    pub async fn check_all_health(&self) -> ServicesHealthReport {
+        let mut reports = HashMap::new();
+        let mut all_healthy = true;
+        let mut any_healthy = false;
+        let total = self.services.len();
+
+        let mut futures = Vec::new();
+        for (name, svc) in &self.services {
+            let name_clone = name.clone();
+            let svc_clone = svc.clone();
+            futures.push(async move {
+                (name_clone, svc_clone.check_health().await)
+            });
+        }
+
+        let results = futures_util::future::join_all(futures).await;
+        let mut healthy_count = 0;
+
+        for (name, report) in results {
+            if report.status == HealthState::Healthy {
+                healthy_count += 1;
+                any_healthy = true;
+            } else {
+                all_healthy = false;
+            }
+            reports.insert(name, report);
+        }
+
+        let overall_status = if total == 0 {
+            HealthState::Healthy
+        } else if all_healthy {
+            HealthState::Healthy
+        } else if any_healthy {
+            HealthState::Degraded
+        } else {
+            HealthState::Unhealthy
+        };
+
+        let checked_at = chrono::Utc::now().to_rfc3339();
+
+        ServicesHealthReport {
+            status: overall_status,
+            checked_at,
+            total,
+            healthy: healthy_count,
+            services: reports,
+        }
+    }
+}
+
+impl Default for ServiceRegistry {
+    fn default() -> Self {
+        Self {
+            services: HashMap::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for RegisteredService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredService")
+            .field("name", &self.name)
+            .field("config", &self.config)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ServiceRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceRegistry")
+            .field("services", &self.list())
+            .finish()
+    }
+}
+
+/// Checks if a host name or IP string matches forbidden cloud metadata endpoints
+pub fn is_cloud_metadata_host(host: &str) -> bool {
+    let trimmed = host.trim().to_lowercase();
+    if trimmed == "169.254.169.254"
+        || trimmed == "metadata.google.internal"
+        || trimmed == "instance-data"
+        || trimmed == "metadata"
+        || trimmed == "fd00:ec2::254"
+    {
+        return true;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        if let IpAddr::V4(v4) = ip {
+            let octets = v4.octets();
+            // Link-local / Cloud metadata: 169.254.0.0/16
+            if octets[0] == 169 && octets[1] == 254 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cloud_metadata_blocking() {
+        assert!(is_cloud_metadata_host("169.254.169.254"));
+        assert!(is_cloud_metadata_host("169.254.1.1"));
+        assert!(is_cloud_metadata_host("metadata.google.internal"));
+        assert!(!is_cloud_metadata_host("localhost"));
+        assert!(!is_cloud_metadata_host("billing.internal"));
+        assert!(!is_cloud_metadata_host("10.0.0.1"));
+    }
+
+    #[tokio::test]
+    async fn test_service_registry_creation() {
+        let mut cfg = HashMap::new();
+        cfg.insert(
+            "billing".to_string(),
+            ServiceConfig {
+                url: "http://127.0.0.1:9099".to_string(),
+                service_type: ServiceType::Rest,
+                timeout_ms: 5000,
+                headers: HashMap::from([("X-Test".to_string(), "val".to_string())]),
+                auth_token_env: None,
+                circuit_breaker: None,
+                ..Default::default()
+            },
+        );
+
+        let registry = ServiceRegistry::from_config(&cfg).unwrap();
+        assert_eq!(registry.list(), vec!["billing".to_string()]);
+        assert!(registry.get("billing").is_some());
+        assert!(registry.get("nonexistent").is_none());
+    }
+}

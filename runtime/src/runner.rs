@@ -143,7 +143,8 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
             Some(fluxcell_storage.clone()),
             Some(Arc::new(db_registry)),
         )
-        .context("Failed to initialize WASM host engine")?,
+        .context("Failed to initialize WASM host engine")?
+        .with_dynamic_state(Some(dynamic_state.clone())),
     );
 
     // 5. Build Router & Load Configured Fluxcells
@@ -298,6 +299,24 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
     log::info!("Connecting to broker '{}' at '{}'...", config.broker.method, config.broker.addr);
     match create_broker(&config.broker).await {
         Ok(broker) => {
+            let mut broker_reg = crate::broker::BrokerRegistry::new();
+            broker_reg.register("default", broker.clone(), true);
+            for (sec_name, sec_cfg) in &config.brokers {
+                match create_broker(sec_cfg).await {
+                    Ok(sec_b) => {
+                        log::info!("Connected secondary broker '{}' at '{}'", sec_name, sec_cfg.addr);
+                        broker_reg.register(sec_name, sec_b, false);
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to connect secondary broker '{}' at '{}': {}", sec_name, sec_cfg.addr, e);
+                    }
+                }
+            }
+            let cur = dynamic_state.load();
+            let mut updated = (**cur).clone();
+            updated.broker_registry = Arc::new(broker_reg);
+            dynamic_state.store(Arc::new(updated));
+
             let subjects = vec![
                 "mutation.>".to_string(),
                 "webhook.>".to_string(),
