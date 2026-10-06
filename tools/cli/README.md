@@ -117,7 +117,7 @@ fluxcell build [OPTIONS]
 
 #### Output Example
 ```
-⚡ Compiling Fluxcell at . to wasm32-wasip1...
+-> Compiling Fluxcell at . to wasm32-wasip1...
 ✓ Built: target/wasm32-wasip1/release/my_auditor.wasm (18.42 KB)
 ✓ SHA-256: 4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945
 ```
@@ -193,6 +193,60 @@ fluxcell lockdown [OPTIONS]
   "dev_upload_enabled": false,
   "message": "All deployment ingress disabled immediately"
 }
+```
+
+---
+
+### `fluxcell validate` (alias: `validate-contract`)
+Validates a Fluxcell's event subscriptions and message payloads against an AsyncAPI 3.0 event-driven architecture contract from a live SpectraGQL gateway or local specification file.
+
+```bash
+# Validate current fluxcell project against live SpectraGQL gateway
+fluxcell validate --gateway http://127.0.0.1:8000
+
+# Validate against a local AsyncAPI 3.0 specification file
+fluxcell validate --contract asyncapi.json
+
+# Validate explicit topics with strict CI drift detection
+fluxcell validate --contract asyncapi.json -t billing.invoice.created -t mutation.sendinvoice --strict
+
+# Validate sample payload against contract schema and output machine-readable JSON
+fluxcell validate --contract asyncapi.json --payload sample-cloudevent.json --json
+```
+
+#### Options
+* `-p, --path <PATH>`: Project directory containing `src/lib.rs` or `assembly/index.ts` (defaults to current directory).
+* `-g, --gateway <URL>`: Gateway base origin URL to fetch `/admin/api/v1/asyncapi.json` from (default: `http://127.0.0.1:8000`, env: `SPECTRA_GATEWAY_URL`).
+* `-c, --contract <PATH>`: Path to local AsyncAPI 3.0 JSON specification file (bypasses network fetch).
+* `-t, --topic <TOPIC>`: Explicit topic(s) to validate (can be passed multiple times; if omitted, inferred from project code).
+* `--payload <PATH>`: Optional sample event JSON payload to validate against CloudEvents 1.0 envelope and contract schemas.
+* `--strict`: Exit with error code if any fluxcell subscriptions have no matching channel in the contract (default: `true`).
+* `--json`: Output full validation results as formatted JSON (ideal for CI/CD pipelines).
+
+#### Example Output
+```
+─────────────────────────────────────────────────────────────
+  SPECTRAFLUX ASYNCAPI 3.0 CONTRACT VALIDATOR
+─────────────────────────────────────────────────────────────
+  Contract:       SpectraGQL Wire-Speed Gateway EDA Specification v1.0.0
+  AsyncAPI:       3.0.0
+  Source:         http://127.0.0.1:8000/admin/api/v1/asyncapi.json
+  Channels:       4
+  Project:        /Users/bmo/code/my-cell
+
+  SUBSCRIPTION VERIFICATION:
+    ✓ MATCH: billing.invoice.created -> billing.invoice.created
+      Action: receive, send | Content-Type: application/cloudevents+json | Schema: Conforming (CloudEvents 1.0)
+    ✓ MATCH: mutation.sendinvoice -> mutation.sendinvoice
+      Action: receive, send | Content-Type: application/cloudevents+json | Schema: Conforming (CloudEvents 1.0)
+
+  AVAILABLE UNMAPPED CHANNELS (2):
+    • commands.recordvote
+    • interceptors.rejected.recordvote
+
+─────────────────────────────────────────────────────────────
+✓ Contract validation passed! 2 subscription(s) conform to AsyncAPI 3.0 contract.
+─────────────────────────────────────────────────────────────
 ```
 
 ---

@@ -49,6 +49,9 @@ impl Fluxcell for StarterFluxcell {
             "topic": event.topic,
             "id": event.event_id,
             "hlc": event.hlc,
+            "source": event.source,
+            "type": event.event_type,
+            "is_cloudevent": event.is_cloudevent(),
         })
     }
 }
@@ -90,5 +93,24 @@ mod tests {
         };
         let resp = StarterFluxcell::handle_http(req);
         assert_eq!(resp.status, 200);
+    }
+
+    #[test]
+    fn test_starter_event_handler_cloudevent() {
+        let raw = serde_json::json!({
+            "specversion": "1.0",
+            "id": "ce-1234",
+            "source": "/spectragql",
+            "type": "io.spectragql.command.sample",
+            "topic": "events.sample",
+            "hlc": "123456789-0001",
+            "data": { "key": "value" }
+        });
+        let bytes = serde_json::to_vec(&raw).unwrap();
+        let ctx = EventContext::from_bytes(&bytes);
+        let res = StarterFluxcell::handle_event(ctx);
+        assert_eq!(res["status"], "ok");
+        assert_eq!(res["id"], "ce-1234");
+        assert_eq!(res["is_cloudevent"], true);
     }
 }

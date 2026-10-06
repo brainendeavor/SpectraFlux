@@ -11,7 +11,7 @@ const SEED_DIR = path.resolve(__dirname, "../../../seeds/typescript");
 
 function printUsage() {
   console.log(`
-⚡ SpectraFlux TypeScript Bootstrapper
+SpectraFlux TypeScript Bootstrapper
 
 Usage:
   node bootstrap.mjs <name> [options]
@@ -59,7 +59,7 @@ async function main() {
     process.exit(1);
   }
 
-  console.log(`⚡ Scaffolding new TypeScript Fluxcell '${name}' from seed...`);
+  console.log(`-> Scaffolding new TypeScript Fluxcell '${name}' from seed...`);
   console.log(`  Target: ${targetDir}`);
   console.log(`  Mount:  ${mountPath}`);
 

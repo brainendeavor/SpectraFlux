@@ -997,7 +997,7 @@
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem;">
         <div>
           <h3 style="font-size: 1rem; color: var(--accent); font-weight: 700; display: flex; align-items: center; gap: 0.5rem;">
-            <span>⚡ Active Wasm Execution Profiles &amp; Worker Allotment</span>
+            <span>⚙ Active Wasm Execution Profiles &amp; Worker Allotment</span>
           </h3>
           <p style="color: var(--text-muted); font-size: 0.8125rem; margin-top: 0.25rem;">
             Sandboxed Wasmtime instance pools isolated by memory quotas and epoch interruption timers.
@@ -1165,7 +1165,7 @@
 
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
         <div style="background: var(--card-bg); border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.75rem;">
-          <strong style="color: var(--text); display: flex; align-items: center; gap: 0.35rem;">⚡ Wasmtime Sandboxing</strong>
+          <strong style="color: var(--text); display: flex; align-items: center; gap: 0.35rem;">🛡 Wasmtime Sandboxing</strong>
           <p style="margin-top: 0.25rem; font-size: 0.8rem; line-height: 1.4;">
             Every fluxcell executes in isolated Wasm memory with strict memory quotas (e.g. 16MB) and epoch interruption timers that prevent infinite loops.
           </p>
@@ -1919,7 +1919,7 @@
 
             function getProfileEmoji(profName) {
               switch ((profName || '').toLowerCase()) {
-                case 'standard': return '⚡';
+                case 'standard': return '⚙';
                 case 'extended': return '🌐';
                 case 'batch': return '📦';
                 default: return '🧩';
@@ -2934,7 +2934,7 @@ accent_color = "#38bdf8"
 
         html += `
           <tr>
-            <td style="font-weight: 700; color: #fff;">⚡ ${escapeHtml(name)}</td>
+            <td style="font-weight: 700; color: #fff;">${escapeHtml(name)}</td>
             <td>${typeBadge}</td>
             <td><code style="font-size: 0.8rem; word-break: break-all;">${escapeHtml(svc.endpoint || '')}</code></td>
             <td>${cbBadge}</td>
@@ -2955,7 +2955,7 @@ accent_color = "#38bdf8"
       const backdrop = document.getElementById('serviceRawResponseBackdrop');
       if (!modal || !backdrop) return;
 
-      document.getElementById('serviceModalTitle').textContent = `⚡ ${name}`;
+      document.getElementById('serviceModalTitle').textContent = name;
       document.getElementById('serviceModalSubtitle').textContent = svc.endpoint || '';
 
       const statusBadge = document.getElementById('serviceModalStatusBadge');

@@ -81,11 +81,78 @@ impl EventProcessor {
 
         let (command_id, hlc, operation_name, initial_input) =
             if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&msg.payload) {
-                let cid = val
-                    .pointer("/requestId")
-                    .or_else(|| val.pointer("/commandId"))
-                    .or_else(|| val.pointer("/id"))
-                    .and_then(|v| v.as_str())
+                let cid = msg
+                    .cloudevent_id()
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        val.pointer("/id")
+                            .or_else(|| val.pointer("/requestId"))
+                            .or_else(|| val.pointer("/commandId"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| {
+                        if !msg.id.is_empty() {
+                            msg.id.clone()
+                        } else {
+                            uuid::Uuid::now_v7().to_string()
+                        }
+                    });
+
+                let h = msg
+                    .cloudevent_hlc()
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        val.pointer("/hlc").map(|v| {
+                            if v.is_string() {
+                                v.as_str().unwrap_or_default().to_string()
+                            } else {
+                                v.to_string()
+                            }
+                        })
+                    })
+                    .unwrap_or_else(|| format!("{}", chrono::Utc::now().timestamp_micros()));
+
+                let op = msg
+                    .cloudevent_operation()
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        msg.cloudevent_type().map(|t| {
+                            t.strip_prefix("io.spectragql.command.")
+                                .or_else(|| t.strip_prefix("io.spectragql.event."))
+                                .unwrap_or(t)
+                                .to_string()
+                        })
+                    })
+                    .or_else(|| {
+                        val.pointer("/operation")
+                            .or_else(|| val.pointer("/operationName"))
+                            .or_else(|| val.pointer("/gql/operationName"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| {
+                        msg.topic.split('.').last().unwrap_or("unknown").to_string()
+                    });
+
+                let inp = if let Some(data) = val.pointer("/data") {
+                    data.pointer("/variables")
+                        .or_else(|| data.pointer("/input"))
+                        .cloned()
+                        .unwrap_or_else(|| data.clone())
+                } else {
+                    val.pointer("/gql/jsonBody")
+                        .or_else(|| val.pointer("/gql/variables"))
+                        .or_else(|| val.pointer("/variables"))
+                        .or_else(|| val.pointer("/request/gql/jsonBody"))
+                        .cloned()
+                        .unwrap_or_else(|| val.clone())
+                };
+
+                (cid, h, op, inp)
+            } else {
+                let cid = msg
+                    .cloudevent_id()
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| {
                         if !msg.id.is_empty() {
@@ -94,41 +161,27 @@ impl EventProcessor {
                             uuid::Uuid::now_v7().to_string()
                         }
                     });
-                let h = val
-                    .pointer("/hlc")
-                    .map(|v| {
-                        if v.is_string() {
-                            v.as_str().unwrap_or_default().to_string()
-                        } else {
-                            v.to_string()
-                        }
-                    })
-                    .unwrap_or_else(|| format!("{}", chrono::Utc::now().timestamp_micros()));
-                let op = val
-                    .pointer("/gql/operationName")
-                    .or_else(|| val.pointer("/operationName"))
-                    .or_else(|| val.pointer("/operation"))
-                    .and_then(|v| v.as_str())
+
+                let h = msg
+                    .cloudevent_hlc()
                     .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("{}", chrono::Utc::now().timestamp_micros()));
+
+                let op = msg
+                    .cloudevent_operation()
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        msg.cloudevent_type().map(|t| {
+                            t.strip_prefix("io.spectragql.command.")
+                                .or_else(|| t.strip_prefix("io.spectragql.event."))
+                                .unwrap_or(t)
+                                .to_string()
+                        })
+                    })
                     .unwrap_or_else(|| {
                         msg.topic.split('.').last().unwrap_or("unknown").to_string()
                     });
-                let inp = val
-                    .pointer("/gql/jsonBody")
-                    .or_else(|| val.pointer("/gql/variables"))
-                    .or_else(|| val.pointer("/variables"))
-                    .or_else(|| val.pointer("/request/gql/jsonBody"))
-                    .cloned()
-                    .unwrap_or_else(|| val.clone());
-                (cid, h, op, inp)
-            } else {
-                let cid = if !msg.id.is_empty() {
-                    msg.id.clone()
-                } else {
-                    uuid::Uuid::now_v7().to_string()
-                };
-                let h = format!("{}", chrono::Utc::now().timestamp_micros());
-                let op = msg.topic.split('.').last().unwrap_or("unknown").to_string();
+
                 (cid, h, op, serde_json::Value::Null)
             };
 
@@ -147,7 +200,17 @@ impl EventProcessor {
         let mut failure_reason = steps.iter().find_map(|s| s.error.clone()).unwrap_or_default();
 
         for cell_name in subscribed_cells {
-            if let Ok(payload_val) = serde_json::from_slice::<serde_json::Value>(&msg.payload) {
+            if let Ok(mut payload_val) = serde_json::from_slice::<serde_json::Value>(&msg.payload) {
+                if let Some(obj) = payload_val.as_object_mut() {
+                    if !msg.headers.is_empty() && !obj.contains_key("headers") && !obj.contains_key("_headers") {
+                        if let Ok(h_val) = serde_json::to_value(&msg.headers) {
+                            obj.insert("headers".to_string(), h_val);
+                        }
+                    }
+                    if !obj.contains_key("topic") {
+                        obj.insert("topic".to_string(), serde_json::Value::String(msg.topic.clone()));
+                    }
+                }
                 let wasm_exec = self.wasm_host.clone();
                 let tele_exec = self.telemetry.clone();
                 let topic = msg.topic.clone();
@@ -585,3 +648,58 @@ impl EventProcessor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn test_cloudevent_headers_resolution() {
+        let mut headers = HashMap::new();
+        headers.insert("ce-id".to_string(), "019245fa-7b3c-71a2-9e8e-4a6f8b1c2d3e".to_string());
+        headers.insert("ce-type".to_string(), "io.spectragql.command.recordvote".to_string());
+        headers.insert("ce-hlc".to_string(), "1727993730-0001".to_string());
+        headers.insert("ce-operation".to_string(), "recordVote".to_string());
+
+        let msg = BrokerMessage::new(
+            "fallback-id".to_string(),
+            "commands.recordVote".to_string(),
+            br#"{"data":{"variables":{"candidateId":"42"}}}"#.to_vec(),
+        ).with_headers(headers);
+
+        assert_eq!(msg.cloudevent_id(), Some("019245fa-7b3c-71a2-9e8e-4a6f8b1c2d3e"));
+        assert_eq!(msg.cloudevent_type(), Some("io.spectragql.command.recordvote"));
+        assert_eq!(msg.cloudevent_hlc(), Some("1727993730-0001"));
+        assert_eq!(msg.cloudevent_operation(), Some("recordVote"));
+    }
+
+    #[test]
+    fn test_cloudevent_structured_envelope_resolution() {
+        let payload = serde_json::json!({
+            "specversion": "1.0",
+            "id": "019245fa-7b3c-71a2-9e8e-4a6f8b1c2d3e",
+            "source": "/spectragql",
+            "type": "io.spectragql.command.recordvote",
+            "time": "2026-10-03T22:15:30Z",
+            "hlc": "1727993730-0001",
+            "operation": "recordVote",
+            "data": {
+                "variables": { "candidateId": "cand-42" }
+            }
+        });
+
+        let msg = BrokerMessage::new(
+            "fallback-id".to_string(),
+            "commands.recordVote".to_string(),
+            serde_json::to_vec(&payload).unwrap(),
+        );
+
+        let val: serde_json::Value = serde_json::from_slice(&msg.payload).unwrap();
+        assert_eq!(val.pointer("/id").unwrap(), "019245fa-7b3c-71a2-9e8e-4a6f8b1c2d3e");
+        assert_eq!(val.pointer("/hlc").unwrap(), "1727993730-0001");
+        assert_eq!(val.pointer("/operation").unwrap(), "recordVote");
+        assert_eq!(val.pointer("/data/variables/candidateId").unwrap(), "cand-42");
+    }
+}
+

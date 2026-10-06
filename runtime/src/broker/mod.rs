@@ -16,6 +16,49 @@ pub struct BrokerMessage {
     pub topic: String,
     pub payload: Vec<u8>,
     pub delivery_attempt: u32,
+    pub headers: HashMap<String, String>,
+}
+
+impl BrokerMessage {
+    pub fn new(id: String, topic: String, payload: Vec<u8>) -> Self {
+        Self {
+            id,
+            topic,
+            payload,
+            delivery_attempt: 1,
+            headers: HashMap::new(),
+        }
+    }
+
+    pub fn with_headers(mut self, headers: HashMap<String, String>) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(|s| s.as_str()).or_else(|| {
+            self.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        })
+    }
+
+    pub fn cloudevent_id(&self) -> Option<&str> {
+        self.header("ce-id").or_else(|| self.header("ce_id"))
+    }
+
+    pub fn cloudevent_type(&self) -> Option<&str> {
+        self.header("ce-type").or_else(|| self.header("ce_type"))
+    }
+
+    pub fn cloudevent_hlc(&self) -> Option<&str> {
+        self.header("ce-hlc").or_else(|| self.header("ce_hlc"))
+    }
+
+    pub fn cloudevent_operation(&self) -> Option<&str> {
+        self.header("ce-operation").or_else(|| self.header("ce_operation"))
+    }
 }
 
 #[async_trait::async_trait]
@@ -90,12 +133,11 @@ impl BrokerConsumerAdapter for InMemoryBroker {
     }
 
     async fn publish(&self, topic: &str, payload: &[u8]) -> Result<()> {
-        let msg = BrokerMessage {
-            id: uuid::Uuid::now_v7().to_string(),
-            topic: topic.to_string(),
-            payload: payload.to_vec(),
-            delivery_attempt: 1,
-        };
+        let msg = BrokerMessage::new(
+            uuid::Uuid::now_v7().to_string(),
+            topic.to_string(),
+            payload.to_vec(),
+        );
         let _ = self.sender.send(msg).await;
         Ok(())
     }
@@ -137,11 +179,26 @@ impl BrokerConsumerAdapter for NatsConsumerAdapter {
                 .await
                 .map_err(|e| anyhow!("NATS queue_subscribe error for '{}': {}", subject, e))?;
 
-            let mapped = sub.map(|msg| BrokerMessage {
-                id: uuid::Uuid::now_v7().to_string(),
-                topic: msg.subject.to_string(),
-                payload: msg.payload.to_vec(),
-                delivery_attempt: 1,
+            let mapped = sub.map(|msg| {
+                let mut headers = HashMap::new();
+                if let Some(nats_headers) = &msg.headers {
+                    for (k, v) in nats_headers.iter() {
+                        if let Some(first) = v.iter().next() {
+                            headers.insert(k.to_string(), first.to_string());
+                        }
+                    }
+                }
+                let id = headers
+                    .get("ce-id")
+                    .or_else(|| headers.get("ce_id"))
+                    .cloned()
+                    .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+
+                BrokerMessage::new(
+                    id,
+                    msg.subject.to_string(),
+                    msg.payload.to_vec(),
+                ).with_headers(headers)
             });
             streams.push(mapped);
         }
@@ -269,12 +326,11 @@ mod tests {
             .await
             .unwrap();
 
-        tx.send(BrokerMessage {
-            id: "msg-1".to_string(),
-            topic: "test.events".to_string(),
-            payload: b"hello flux".to_vec(),
-            delivery_attempt: 1,
-        })
+        tx.send(BrokerMessage::new(
+            "msg-1".to_string(),
+            "test.events".to_string(),
+            b"hello flux".to_vec(),
+        ))
         .await
         .unwrap();
 

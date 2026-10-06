@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "⚡ Building TypeScript Fluxcell..."
+echo "-> Building TypeScript Fluxcell..."
 
 if command -v bun &> /dev/null; then
   bun run build

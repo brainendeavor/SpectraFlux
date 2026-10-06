@@ -3,7 +3,7 @@ set -euo pipefail
 
 TARGET="${1:-wasm32-wasip1}"
 
-echo "⚡ Compiling Fluxcell to $TARGET..."
+echo "-> Compiling Fluxcell to $TARGET..."
 cargo build --target "$TARGET" --release
 
 WASM_FILE=$(find target/"$TARGET"/release -maxdepth 1 -name "*.wasm" ! -name "*.*.wasm" | head -n 1)

@@ -14,7 +14,7 @@ async function main() {
     process.exit(1);
   }
 
-  console.log(`⚡ Testing SpectraFlux WebAssembly ABI for: ${wasmPath}...`);
+  console.log(`-> Testing SpectraFlux WebAssembly ABI for: ${wasmPath}...`);
   const wasmBytes = fs.readFileSync(wasmPath);
 
   // Mock host_db imports to simulate SpectraFlux host capabilities

@@ -11,7 +11,7 @@ pub use crate::causal::{advance_db_watermark, CausalGuard, CausalVerdict};
 pub use crate::config::Config;
 pub use crate::db::{Database, Transaction};
 pub use crate::dedup::DeduplicationBuffer;
-pub use crate::event::{EventContext, EventVerdict};
+pub use crate::event::{CloudEventEnvelope, EventContext, EventVerdict};
 pub use crate::export_fluxcell;
 pub use crate::hlc::{is_stale as is_hlc_stale, parse_hlc};
 pub use crate::http::{HttpRequest, HttpResponse, RouteMeta};

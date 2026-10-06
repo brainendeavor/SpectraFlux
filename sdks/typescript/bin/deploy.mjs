@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 
 function printUsage() {
   console.log(`
-⚡ SpectraFlux Fluxcell Deployment Tool
+SpectraFlux Fluxcell Deployment Tool
 
 Usage:
   node deploy.mjs [options]
@@ -92,7 +92,7 @@ async function main() {
     const wasmBytes = fs.readFileSync(wasmPath);
     const url = `${fluxUrl.replace(/\/$/, "")}/_flux/deployer/upload?name=${encodeURIComponent(name)}&mount_path=${encodeURIComponent(mount)}&auto_activate=${activate}`;
 
-    console.log(`⚡ Direct Dev Upload: Uploading local .wasm to ${fluxUrl}...`);
+    console.log(`-> Direct Dev Upload: Uploading local .wasm to ${fluxUrl}...`);
     console.log(`  Name:  ${name}`);
     console.log(`  Mount: ${mount}`);
 
@@ -116,13 +116,13 @@ async function main() {
   }
 
   // Mode B GraphQL mutation workflow
-  console.log(`⚡ Mode B GraphQL deployment requires --dev-upload for local development or remote artifact parameters.`);
+  console.log(`-> Mode B GraphQL deployment requires --dev-upload for local development or remote artifact parameters.`);
   console.log(`Example: bun run deploy --dev-upload --mount ${mount}`);
 }
 
 async function queryStatus(endpoint) {
   const url = `${endpoint.replace(/\/$/, "")}/_flux/deployer/status`;
-  console.log(`⚡ Querying status from ${url}...`);
+  console.log(`-> Querying status from ${url}...`);
 
   try {
     const resp = await fetch(url);

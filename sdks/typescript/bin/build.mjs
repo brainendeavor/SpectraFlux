@@ -9,7 +9,7 @@ async function main() {
   const isDebug = args.includes("--debug");
   const target = isDebug ? "debug" : "release";
 
-  console.log(`⚡ Compiling AssemblyScript Fluxcell (${target})...`);
+  console.log(`-> Compiling AssemblyScript Fluxcell (${target})...`);
 
   // Ensure build output directory exists
   const buildDir = path.resolve(process.cwd(), "build");

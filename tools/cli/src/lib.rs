@@ -1,8 +1,10 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[derive(Parser, Debug, Clone)]
@@ -91,6 +93,31 @@ pub enum Commands {
         #[arg(short, long, default_value = "http://127.0.0.1:8081", env = "SPECTRA_FLUX_URL")]
         endpoint: String,
     },
+    /// Validate fluxcell event subscriptions against a SpectraGQL AsyncAPI 3.0 contract
+    #[command(name = "validate", alias = "validate-contract")]
+    Validate {
+        /// Project directory path (defaults to current directory)
+        #[arg(short, long)]
+        path: Option<PathBuf>,
+        /// Gateway base origin URL to fetch /admin/api/v1/asyncapi.json from
+        #[arg(short, long, default_value = "http://127.0.0.1:8000", env = "SPECTRA_GATEWAY_URL")]
+        gateway: String,
+        /// Path to local AsyncAPI 3.0 JSON specification file (overrides gateway URL)
+        #[arg(short, long)]
+        contract: Option<PathBuf>,
+        /// Explicit topic(s) to validate (can be specified multiple times; if omitted, inferred from project code)
+        #[arg(short, long)]
+        topic: Vec<String>,
+        /// Optional sample event JSON payload to validate against contract schema
+        #[arg(long)]
+        payload: Option<PathBuf>,
+        /// Fail if any subscriptions have no matching channel in contract
+        #[arg(long, default_value_t = true)]
+        strict: bool,
+        /// Output validation results as JSON (useful for CI/CD pipelines)
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
 }
 
 // Canonical Rust Seed Files (Single Source of Truth)
@@ -161,6 +188,26 @@ pub async fn run(cli: Cli) -> Result<()> {
         Commands::Lockdown { endpoint } => {
             trigger_lockdown(&endpoint).await?;
         }
+        Commands::Validate {
+            path,
+            gateway,
+            contract,
+            topic,
+            payload,
+            strict,
+            json,
+        } => {
+            run_validate(
+                path.as_deref(),
+                &gateway,
+                contract.as_deref(),
+                &topic,
+                payload.as_deref(),
+                strict,
+                json,
+            )
+            .await?;
+        }
     }
 
     Ok(())
@@ -175,7 +222,7 @@ pub fn scaffold_fluxcell(name: &str, target_dir: &Path, template: &str, lang: &s
 }
 
 pub fn scaffold_rust_fluxcell(name: &str, target_dir: &Path, template: &str) -> Result<()> {
-    println!("⚡ Scaffolding new Rust Fluxcell '{name}' from canonical seed at {}...", target_dir.display());
+    println!("-> Scaffolding new Rust Fluxcell '{name}' from canonical seed at {}...", target_dir.display());
 
     fs::create_dir_all(target_dir.join("src"))?;
     fs::create_dir_all(target_dir.join("wit"))?;
@@ -248,7 +295,7 @@ jobs:
 }
 
 pub fn scaffold_ts_fluxcell(name: &str, target_dir: &Path, _template: &str) -> Result<()> {
-    println!("⚡ Scaffolding new TypeScript Fluxcell '{name}' from canonical seed at {}...", target_dir.display());
+    println!("-> Scaffolding new TypeScript Fluxcell '{name}' from canonical seed at {}...", target_dir.display());
 
     fs::create_dir_all(target_dir.join("assembly"))?;
     fs::create_dir_all(target_dir.join("wit"))?;
@@ -288,7 +335,7 @@ pub fn scaffold_ts_fluxcell(name: &str, target_dir: &Path, _template: &str) -> R
 
 pub fn run_build(project_dir: Option<&Path>, release: bool) -> Result<PathBuf> {
     let base_dir = project_dir.unwrap_or_else(|| Path::new("."));
-    println!("⚡ Compiling Fluxcell at {} to wasm32-wasip1...", base_dir.display());
+    println!("-> Compiling Fluxcell at {} to wasm32-wasip1...", base_dir.display());
 
     let mut args = vec!["build", "--target", "wasm32-wasip1"];
     if release {
@@ -375,7 +422,7 @@ pub async fn run_deploy(
     let mount_path = mount.unwrap_or("/");
 
     if dev_upload {
-        println!("⚡ Direct Dev Upload: Uploading local .wasm to {flux_url}...");
+        println!("-> Direct Dev Upload: Uploading local .wasm to {flux_url}...");
         let wasm_path = run_build(None, true)?;
         let bytes = fs::read(&wasm_path)?;
 
@@ -419,7 +466,7 @@ pub async fn run_deploy(
         bail!("Missing --sha256 checksum for remote artifact.");
     };
 
-    println!("⚡ Submitting Mode B deployFluxcell mutation to {gateway}/graphql...");
+    println!("-> Submitting Mode B deployFluxcell mutation to {gateway}/graphql...");
     let mutation = format!(
         r#"mutation {{ deployFluxcell(input: {{ name: "{}", artifactUrl: "{}", sha256: "{}", mountPath: "{}", autoActivate: {} }}) {{ commandId status hlc }} }}"#,
         cell_name, remote_url, hash, mount_path, activate
@@ -453,7 +500,7 @@ pub async fn run_deploy(
 }
 
 pub async fn query_status(endpoint: &str) -> Result<()> {
-    println!("⚡ Querying status from {endpoint}...");
+    println!("-> Querying status from {endpoint}...");
     let client = reqwest::Client::new();
     let url = format!("{}/_flux/deployer/status", endpoint.trim_end_matches('/'));
 
@@ -526,4 +573,537 @@ pub async fn trigger_lockdown(endpoint: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ValidationReport {
+    pub contract_title: String,
+    pub contract_version: String,
+    pub asyncapi_version: String,
+    pub source: String,
+    pub total_channels: usize,
+    pub matched_subscriptions: Vec<MatchedSubscription>,
+    pub available_unmapped_channels: Vec<String>,
+    pub drift_unmatched_subscriptions: Vec<String>,
+    pub passed: bool,
+    pub payload_result: Option<PayloadValidationResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MatchedSubscription {
+    pub subscription: String,
+    pub channel_address: String,
+    pub operations: Vec<String>,
+    pub content_type: String,
+    pub cloudevents_conformant: bool,
+    pub message_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PayloadValidationResult {
+    pub is_cloudevent: bool,
+    pub specversion: Option<String>,
+    pub id: Option<String>,
+    pub event_type: Option<String>,
+    pub source: Option<String>,
+    pub hlc: Option<String>,
+    pub valid: bool,
+    pub details: String,
+}
+
+pub fn topic_matches(pattern: &str, target: &str) -> bool {
+    if pattern == target || pattern == "*" || pattern == ">" || pattern == "#" {
+        return true;
+    }
+
+    let p_tokens: Vec<&str> = pattern.split('.').collect();
+    let t_tokens: Vec<&str> = target.split('.').collect();
+
+    let mut p_idx = 0;
+    let mut t_idx = 0;
+
+    while p_idx < p_tokens.len() && t_idx < t_tokens.len() {
+        let p = p_tokens[p_idx];
+        let t = t_tokens[t_idx];
+
+        if p == ">" || p == "#" {
+            return true;
+        }
+
+        if p == "*" || p == "+" || p == t {
+            p_idx += 1;
+            t_idx += 1;
+        } else {
+            return false;
+        }
+    }
+
+    if p_idx < p_tokens.len() && (p_tokens[p_idx] == ">" || p_tokens[p_idx] == "#") {
+        return true;
+    }
+
+    p_idx == p_tokens.len() && t_idx == t_tokens.len()
+}
+
+pub fn extract_subscriptions_from_rust_src(source: &str) -> Vec<String> {
+    let mut subs = Vec::new();
+    if let Some(sub_idx) = source.find("subscriptions") {
+        let remainder = &source[sub_idx..];
+        if let Some(brace_start) = remainder.find('{') {
+            let inner = &remainder[brace_start + 1..];
+            if let Some(brace_end) = inner.find('}') {
+                let block = &inner[..brace_end];
+                let mut in_quote = false;
+                let mut current = String::new();
+                for c in block.chars() {
+                    if c == '"' {
+                        if in_quote {
+                            if !current.is_empty() {
+                                subs.push(current.clone());
+                                current.clear();
+                            }
+                            in_quote = false;
+                        } else {
+                            in_quote = true;
+                        }
+                    } else if in_quote {
+                        current.push(c);
+                    }
+                }
+            }
+        }
+    }
+    subs
+}
+
+pub fn extract_subscriptions_from_ts_src(source: &str) -> Vec<String> {
+    let mut subs = Vec::new();
+    if let Some(sub_idx) = source.find("subscriptions") {
+        let remainder = &source[sub_idx..];
+        if let Some(brace_start) = remainder.find('{') {
+            let inner = &remainder[brace_start + 1..];
+            if let Some(brace_end) = inner.find('}') {
+                let block = &inner[..brace_end];
+                let mut in_quote = None;
+                let mut current = String::new();
+                for c in block.chars() {
+                    match in_quote {
+                        Some(q) if c == q => {
+                            if !current.is_empty() {
+                                subs.push(current.clone());
+                                current.clear();
+                            }
+                            in_quote = None;
+                        }
+                        None if c == '"' || c == '\'' => {
+                            in_quote = Some(c);
+                        }
+                        Some(_) => {
+                            current.push(c);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    subs
+}
+
+pub fn extract_subscriptions_from_dir(project_dir: &Path) -> Vec<String> {
+    let mut subs = Vec::new();
+
+    let rust_lib = project_dir.join("src/lib.rs");
+    if rust_lib.exists() {
+        if let Ok(content) = fs::read_to_string(&rust_lib) {
+            subs.extend(extract_subscriptions_from_rust_src(&content));
+        }
+    }
+
+    let ts_index = project_dir.join("assembly/index.ts");
+    if ts_index.exists() {
+        if let Ok(content) = fs::read_to_string(&ts_index) {
+            subs.extend(extract_subscriptions_from_ts_src(&content));
+        }
+    }
+
+    subs.sort();
+    subs.dedup();
+    subs
+}
+
+pub fn validate_cloudevent_payload(
+    payload_val: &serde_json::Value,
+    matched_channel_msg: Option<&serde_json::Value>,
+) -> PayloadValidationResult {
+    let specversion = payload_val.get("specversion").and_then(|v| v.as_str());
+    let id = payload_val.get("id").and_then(|v| v.as_str());
+    let event_type = payload_val.get("type").and_then(|v| v.as_str());
+    let source = payload_val.get("source").and_then(|v| v.as_str());
+    let hlc = payload_val.get("hlc").and_then(|v| v.as_str());
+
+    let is_cloudevent = specversion.is_some() || id.is_some() || event_type.is_some();
+
+    if is_cloudevent {
+        let mut missing = Vec::new();
+        if specversion != Some("1.0") {
+            missing.push("specversion must be '1.0'");
+        }
+        if id.unwrap_or("").trim().is_empty() {
+            missing.push("missing non-empty 'id'");
+        }
+        if event_type.unwrap_or("").trim().is_empty() {
+            missing.push("missing non-empty 'type'");
+        }
+        if source.unwrap_or("").trim().is_empty() {
+            missing.push("missing non-empty 'source'");
+        }
+
+        if !missing.is_empty() {
+            return PayloadValidationResult {
+                is_cloudevent: true,
+                specversion: specversion.map(String::from),
+                id: id.map(String::from),
+                event_type: event_type.map(String::from),
+                source: source.map(String::from),
+                hlc: hlc.map(String::from),
+                valid: false,
+                details: format!("Invalid CloudEvents 1.0 envelope: {}", missing.join(", ")),
+            };
+        }
+
+        if payload_val.get("data").is_none() {
+            return PayloadValidationResult {
+                is_cloudevent: true,
+                specversion: specversion.map(String::from),
+                id: id.map(String::from),
+                event_type: event_type.map(String::from),
+                source: source.map(String::from),
+                hlc: hlc.map(String::from),
+                valid: false,
+                details: "Missing 'data' field in CloudEvents envelope".into(),
+            };
+        }
+
+        if let Some(msg) = matched_channel_msg {
+            if let Some(payload_schema) = msg.get("payload") {
+                if let Some(req_arr) = payload_schema.get("required").and_then(|r| r.as_array()) {
+                    let data_obj = payload_val.get("data").and_then(|d| d.as_object());
+                    for req in req_arr {
+                        if let Some(field) = req.as_str() {
+                            let has_field = data_obj.map_or(false, |d| d.contains_key(field));
+                            if !has_field {
+                                return PayloadValidationResult {
+                                    is_cloudevent: true,
+                                    specversion: specversion.map(String::from),
+                                    id: id.map(String::from),
+                                    event_type: event_type.map(String::from),
+                                    source: source.map(String::from),
+                                    hlc: hlc.map(String::from),
+                                    valid: false,
+                                    details: format!(
+                                        "CloudEvents 'data' payload missing required schema property: '{}'",
+                                        field
+                                    ),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        PayloadValidationResult {
+            is_cloudevent: true,
+            specversion: specversion.map(String::from),
+            id: id.map(String::from),
+            event_type: event_type.map(String::from),
+            source: source.map(String::from),
+            hlc: hlc.map(String::from),
+            valid: true,
+            details: format!(
+                "Valid CloudEvents 1.0 envelope (type: {}, id: {})",
+                event_type.unwrap_or(""),
+                id.unwrap_or("")
+            ),
+        }
+    } else {
+        PayloadValidationResult {
+            is_cloudevent: false,
+            specversion: None,
+            id: None,
+            event_type: None,
+            source: None,
+            hlc: None,
+            valid: true,
+            details: "Valid standard JSON payload (naked data mode)".into(),
+        }
+    }
+}
+
+pub async fn run_validate(
+    project_dir: Option<&Path>,
+    gateway: &str,
+    contract_path: Option<&Path>,
+    topics: &[String],
+    payload_path: Option<&Path>,
+    strict: bool,
+    output_json: bool,
+) -> Result<ValidationReport> {
+    let (content, source_label) = if let Some(p) = contract_path {
+        let text = fs::read_to_string(p)
+            .with_context(|| format!("Failed to read AsyncAPI contract file from {}", p.display()))?;
+        (text, format!("file://{}", p.display()))
+    } else {
+        let client = reqwest::Client::new();
+        let url_v1 = format!("{}/admin/api/v1/asyncapi.json", gateway.trim_end_matches('/'));
+        let res = client.get(&url_v1).send().await;
+        match res {
+            Ok(r) if r.status().is_success() => {
+                let text = r.text().await.context("Failed to read response body")?;
+                (text, url_v1)
+            }
+            _ => {
+                let url_fallback = format!("{}/admin/api/asyncapi.json", gateway.trim_end_matches('/'));
+                let r2 = client
+                    .get(&url_fallback)
+                    .send()
+                    .await
+                    .with_context(|| format!("Failed to connect to gateway AsyncAPI endpoint at {url_v1} or {url_fallback}"))?;
+                if !r2.status().is_success() {
+                    bail!("Gateway AsyncAPI endpoint returned HTTP {}", r2.status());
+                }
+                let text = r2.text().await.context("Failed to read response body")?;
+                (text, url_fallback)
+            }
+        }
+    };
+
+    let doc: serde_json::Value =
+        serde_json::from_str(&content).context("Invalid JSON in AsyncAPI specification document")?;
+
+    let asyncapi_ver = doc
+        .get("asyncapi")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if !asyncapi_ver.starts_with("3.") {
+        bail!(
+            "Document is not a valid AsyncAPI 3.x contract (found version: '{}')",
+            asyncapi_ver
+        );
+    }
+
+    let title = doc
+        .pointer("/info/title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("SpectraGQL EDA Contract")
+        .to_string();
+    let version = doc
+        .pointer("/info/version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("1.0.0")
+        .to_string();
+
+    let empty_map = serde_json::Map::new();
+    let channels_map = doc
+        .get("channels")
+        .and_then(|v| v.as_object())
+        .unwrap_or(&empty_map);
+    let ops_map = doc
+        .get("operations")
+        .and_then(|v| v.as_object())
+        .unwrap_or(&empty_map);
+
+    let (subs, project_label) = if !topics.is_empty() {
+        (topics.to_vec(), format!("Explicit CLI Topics ({})", topics.len()))
+    } else {
+        let p = project_dir.unwrap_or_else(|| Path::new("."));
+        let extracted = extract_subscriptions_from_dir(p);
+        let label = p.display().to_string();
+        (extracted, label)
+    };
+
+    let mut matched_subscriptions = Vec::new();
+    let mut drift_unmatched = Vec::new();
+    let mut matched_channel_addresses = HashSet::new();
+
+    for sub in &subs {
+        let mut found = false;
+        for (ch_key, ch_val) in channels_map {
+            let address = ch_val.get("address").and_then(|a| a.as_str()).unwrap_or(ch_key);
+            if topic_matches(sub, address) || topic_matches(address, sub) {
+                found = true;
+                matched_channel_addresses.insert(address.to_string());
+
+                let mut operations = Vec::new();
+                for (_op_key, op_val) in ops_map {
+                    let op_ch_ref = op_val.pointer("/channel/$ref").and_then(|r| r.as_str()).unwrap_or("");
+                    let action = op_val.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                    if op_ch_ref.ends_with(ch_key) || op_ch_ref.ends_with(address) {
+                        if !action.is_empty() && !operations.contains(&action.to_string()) {
+                            operations.push(action.to_string());
+                        }
+                    }
+                }
+                if operations.is_empty() {
+                    operations.push("receive".to_string());
+                }
+
+                let mut content_type = "application/json".to_string();
+                let mut cloudevents_conformant = false;
+                let mut message_name = None;
+
+                if let Some(msgs) = ch_val.get("messages").and_then(|m| m.as_object()) {
+                    for (m_key, m_val) in msgs {
+                        message_name = Some(m_key.clone());
+                        let resolved_msg = if let Some(ref_str) = m_val.get("$ref").and_then(|r| r.as_str()) {
+                            let ptr = ref_str.trim_start_matches('#');
+                            doc.pointer(ptr)
+                        } else {
+                            Some(m_val)
+                        };
+
+                        if let Some(msg) = resolved_msg {
+                            if let Some(ct) = msg.get("contentType").and_then(|c| c.as_str()) {
+                                content_type = ct.to_string();
+                                if ct == "application/cloudevents+json" {
+                                    cloudevents_conformant = true;
+                                }
+                            }
+                            if msg.get("headers").is_some() || msg.get("payload").is_some() {
+                                let s = msg.to_string();
+                                if s.contains("ce-id") || s.contains("ce-type") || s.contains("specversion") {
+                                    cloudevents_conformant = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                matched_subscriptions.push(MatchedSubscription {
+                    subscription: sub.clone(),
+                    channel_address: address.to_string(),
+                    operations,
+                    content_type,
+                    cloudevents_conformant,
+                    message_name,
+                });
+            }
+        }
+        if !found {
+            drift_unmatched.push(sub.clone());
+        }
+    }
+
+    let mut available_unmapped = Vec::new();
+    for (ch_key, ch_val) in channels_map {
+        let address = ch_val.get("address").and_then(|a| a.as_str()).unwrap_or(ch_key);
+        if !matched_channel_addresses.contains(address) {
+            available_unmapped.push(address.to_string());
+        }
+    }
+    available_unmapped.sort();
+
+    let payload_result = if let Some(p_path) = payload_path {
+        let p_bytes = fs::read_to_string(p_path)
+            .with_context(|| format!("Failed to read payload file {}", p_path.display()))?;
+        let p_val: serde_json::Value =
+            serde_json::from_str(&p_bytes).context("Payload file is not valid JSON")?;
+        Some(validate_cloudevent_payload(&p_val, None))
+    } else {
+        None
+    };
+
+    let passed = drift_unmatched.is_empty() && payload_result.as_ref().map_or(true, |p| p.valid);
+
+    let report = ValidationReport {
+        contract_title: title.clone(),
+        contract_version: version.clone(),
+        asyncapi_version: asyncapi_ver.clone(),
+        source: source_label.clone(),
+        total_channels: channels_map.len(),
+        matched_subscriptions: matched_subscriptions.clone(),
+        available_unmapped_channels: available_unmapped.clone(),
+        drift_unmatched_subscriptions: drift_unmatched.clone(),
+        passed,
+        payload_result: payload_result.clone(),
+    };
+
+    if output_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("─────────────────────────────────────────────────────────────");
+        println!("  SPECTRAFLUX ASYNCAPI 3.0 CONTRACT VALIDATOR");
+        println!("─────────────────────────────────────────────────────────────");
+        println!("  Contract:       {title} v{version}");
+        println!("  AsyncAPI:       {asyncapi_ver}");
+        println!("  Source:         {source_label}");
+        println!("  Channels:       {}", channels_map.len());
+        println!("  Project:        {project_label}");
+
+        println!("\n  SUBSCRIPTION VERIFICATION:");
+        if matched_subscriptions.is_empty() && drift_unmatched.is_empty() {
+            println!("    (No subscriptions found or passed)");
+        } else {
+            for m in &matched_subscriptions {
+                let ce_tag = if m.cloudevents_conformant {
+                    "Conforming (CloudEvents 1.0)"
+                } else {
+                    "Standard JSON"
+                };
+                println!("    ✓ MATCH: {} -> {}", m.subscription, m.channel_address);
+                println!(
+                    "      Action: {} | Content-Type: {} | Schema: {}",
+                    m.operations.join(", "),
+                    m.content_type,
+                    ce_tag
+                );
+            }
+
+            for d in &drift_unmatched {
+                println!("    ✗ DRIFT: {d}");
+                println!("      Subscription has no matching channel in AsyncAPI contract!");
+            }
+        }
+
+        if !available_unmapped.is_empty() {
+            println!("\n  AVAILABLE UNMAPPED CHANNELS ({}):", available_unmapped.len());
+            for ch in &available_unmapped {
+                println!("    • {ch}");
+            }
+        }
+
+        if let Some(ref pv) = payload_result {
+            println!("\n  PAYLOAD VALIDATION:");
+            if pv.valid {
+                println!("    ✓ {}", pv.details);
+            } else {
+                println!("    ✗ {}", pv.details);
+            }
+        }
+
+        println!("─────────────────────────────────────────────────────────────");
+        if passed {
+            println!(
+                "✓ Contract validation passed! {} subscription(s) conform to AsyncAPI 3.0 contract.",
+                matched_subscriptions.len()
+            );
+        } else {
+            println!(
+                "✗ Contract validation failed: {} drift subscription(s) detected.",
+                drift_unmatched.len()
+            );
+        }
+        println!("─────────────────────────────────────────────────────────────");
+    }
+
+    if strict && !passed {
+        bail!(
+            "Contract validation failed: {} unmatched subscription(s) or invalid payload detected.",
+            drift_unmatched.len()
+        );
+    }
+
+    Ok(report)
 }
