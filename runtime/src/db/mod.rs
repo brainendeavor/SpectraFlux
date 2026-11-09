@@ -66,9 +66,12 @@ pub struct PostgresDb {
 #[cfg(feature = "postgres")]
 impl PostgresDb {
     pub fn new(database_url: &str, max_connections: usize) -> Result<Self> {
-        let pg_config: tokio_postgres::Config = database_url
+        let mut pg_config: tokio_postgres::Config = database_url
             .parse()
             .with_context(|| format!("Failed to parse database connection URL: {}", database_url))?;
+        if pg_config.get_application_name().is_none() {
+            pg_config.application_name("spectra-flux");
+        }
 
         let mgr_config = deadpool_postgres::ManagerConfig {
             recycling_method: deadpool_postgres::RecyclingMethod::Fast,
@@ -170,8 +173,12 @@ impl FluxTx for PostgresTx {
             .iter()
             .map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync))
             .collect();
+        let stmt = client
+            .prepare_cached(sql)
+            .await
+            .with_context(|| format!("PostgreSQL prepare_cached failed for SQL: {}", sql))?;
         let rows_affected = client
-            .execute(sql, &to_sql_params[..])
+            .execute(&stmt, &to_sql_params[..])
             .await
             .with_context(|| format!("PostgreSQL execute failed for SQL: {}", sql))?;
         Ok(rows_affected)
@@ -187,8 +194,12 @@ impl FluxTx for PostgresTx {
             .iter()
             .map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync))
             .collect();
+        let stmt = client
+            .prepare_cached(sql)
+            .await
+            .with_context(|| format!("PostgreSQL prepare_cached failed for SQL: {}", sql))?;
         let rows = client
-            .query(sql, &to_sql_params[..])
+            .query(&stmt, &to_sql_params[..])
             .await
             .with_context(|| format!("PostgreSQL query failed for SQL: {}", sql))?;
 
