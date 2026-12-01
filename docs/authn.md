@@ -2,12 +2,86 @@
 
 SpectraFlux acts as the **downstream WebAssembly execution chassis** paired with SpectraGQL. In the combined Spectra architecture, authentication responsibilities are cleanly separated:
 
-* **SpectraGQL (Edge):** Performs stateless **token verification** (OIDC/JWKS `RS256`/`Ed25519`, symmetric `HS256`, scoped M2M service tokens, or custom WASM interceptors), strips spoofable identity headers, and injects verified `x-user-id`, `x-tenant-id`, and `x-user-roles` headers downstream.
-* **SpectraFlux (Chassis):** Hosts **token issuance** (via the built-in `magic-link` Fluxcell or custom AuthN Fluxcells), **control-plane AuthN** (Admin & Deployer APIs), **outbound service AuthN** (`auth_token_env`), and **webhook HMAC-SHA256 signing/verification**.
+* **SpectraGQL (Edge):** Performs stateless **token verification** (OIDC/JWKS `RS256`/`Ed25519`, symmetric `HS256`, scoped M2M service tokens, or custom WASM interceptors), strips spoofable identity headers, sets trusted `X-Spectra-App` headers from matched `[[apps]]`, and injects verified identity claims downstream.
+* **SpectraFlux (Chassis):** Hosts **token issuance** (via the dedicated **`authn` Fluxcell** at `/authn` or the lightweight `magic-link` Fluxcell at `/auth`), **control-plane AuthN** (Admin & Deployer APIs), **outbound service AuthN** (`auth_token_env`), and **webhook HMAC-SHA256 signing/verification**.
 
 ---
 
-## 1. Built-In `magic-link` Fluxcell (Passwordless AuthN + OTP)
+## 0. Built-In Multi-App `authn` Fluxcell (`fluxcells/rust/authn`, mounted at `/authn`)
+
+SpectraFlux ships with a dedicated, hot-swappable **`authn` Fluxcell** (`fluxcells/rust/authn`, `crate-type = ["cdylib", "rlib"]`) mounted at `/authn`. It owns its own PostgreSQL migrations (`fluxcells/rust/authn/db/migrations/*.sql` — applied **only when `[fluxcells.authn]` is enabled** and granted the `migrations` capability), HTTP handlers, DTOs, and branded OTP email templates.
+
+### Supported Authentication Methods
+1. **Email + Password**: OWASP Argon2id hashing (`m=19456 KiB, t=2, p=1`) on `spawn_blocking` with a bounded concurrency semaphore, constant-time dummy verification (anti-enumeration), configurable per-app `password_min_length`, progressive lockout (`max_failed_logins` / `lockout_duration_secs`), and email verification (`require_email_verification`).
+2. **Passwordless Magic-Link & 6-Digit OTP**: Purpose-scoped (`verify_email`, `password_reset`, `magic_login`) single-use tokens (`GETDEL`) and email-bound 6-digit codes (5-attempt cap) in `internal-storage`.
+3. **WebAuthn / Passkeys (iPhone Face ID, MacBook Touch ID, iCloud Keychain)**: Full WebAuthn Level 2/3 registration & assertion verification (`ES256` P-256, `EdDSA`, `RS256`) backed by `auth_passkeys` (fluxcell-owned migration) with Apple iCloud Keychain synced passkey support (`backup_eligible = true`, `sign_count == 0`).
+4. **Rotating Refresh Tokens & Reuse Detection**: Short-lived access JWTs (`sub` = immutable UUIDv7, `email`, `email_verified`, `app_id`, `roles`, `permissions`, `jti`, `sid`) paired with rotating stateful refresh tokens in `internal-storage`. Replaying a rotated refresh token immediately revokes the entire session family. Supports dual-mode delivery (JSON body and/or `HttpOnly; Secure; SameSite` cookie via `delivery_mode` or `X-Auth-Mode: cookie`).
+
+### Mounted Routes (`/authn/*`)
+| Method & Path | Purpose |
+| :--- | :--- |
+| `GET /authn/policy` | Public per-app policy discovery (`signup_mode`, `password_min_length`, enabled methods, passkey `rp_id`) |
+| `POST /authn/register` | Email/password signup (anti-enumeration `202 Accepted`, sends `verify_email` OTP) |
+| `GET / POST /authn/verify-email` | Verify email via link token or `(email, code)` |
+| `POST /authn/login` | Constant-time Argon2id login -> JWT + rotating refresh token |
+| `POST /authn/refresh` | Rotate refresh token & re-query `auth_user_roles` (with `role_permissions` expansion) |
+| `POST /authn/logout` / `POST /authn/logout-all` | Revoke current session or all user sessions |
+| `POST /authn/password/forgot` / `POST /authn/password/reset` | Request reset OTP & reset password (revokes all existing sessions) |
+| `POST /authn/magic-link/request` / `GET,POST /authn/magic-link/verify` | Passwordless magic-link sign-in |
+| `POST /authn/passkeys/register/{start,finish}` | Register iPhone/MacBook/FIDO2 passkey (Bearer JWT) |
+| `POST /authn/passkeys/login/{start,finish}` | Passwordless / Conditional UI passkey sign-in -> JWT + refresh token |
+| `GET /authn/passkeys` / `DELETE /authn/passkeys/:id` | List or revoke registered passkeys (Bearer JWT) |
+| `GET /authn/me` | Return authenticated user claims, roles, and permissions |
+| `GET /authn/.well-known/jwks.json` | Global JWKS (`RS256` / `EdDSA` auto-persisted in `auth_signing_keys`) |
+| `GET /authn/apps/:app/.well-known/jwks.json` | Per-app JWKS public keys |
+| `GET /authn/.well-known/openid-configuration` | OIDC discovery document |
+| `GET /authn/status` | Health, mounted routes, and subscriptions |
+
+### Admin Role Management (`/_flux/admin/authn/*`)
+- `GET /_flux/admin/authn/apps/:app/users/:user_id/roles` — Inspect assigned roles and permissions.
+- `PUT /_flux/admin/authn/apps/:app/users/:user_id/roles` — Assign/update roles & permissions in `auth_user_roles` (validated against `allowed_roles` when configured).
+
+### Per-App Auth Policy (`[auth]` & `[auth.apps.<app_id>]`)
+SpectraFlux standardizes on **`app` (`app_id`)** matching SpectraGQL's `[[apps]]` (`#[serde(alias = "tenants")]` kept for backwards compatibility):
+
+```toml
+[auth]
+signup_mode = "open"                  # "open" | "invite_only" | "disabled"
+require_email_verification = true
+allow_password_login = true
+allow_magic_link_login = true
+password_min_length = 12
+password_max_length = 128
+access_ttl_secs = 900
+refresh_ttl_secs = 2592000
+delivery_mode = "dual"                # "json" | "cookie" | "dual"
+
+[auth.signing]
+alg = "RS256"                         # "RS256" (default) | "EdDSA" | "HS256"
+
+[auth.apps.example_app]
+signup_mode = "invite_only"
+password_min_length = 10
+allowed_domains = ["example.com"]
+default_roles = ["member"]
+allowed_roles = ["member", "editor", "admin"]
+role_permissions = { member = ["docs:read"], editor = ["docs:read", "docs:write"], admin = ["*"] }
+
+[auth.apps.example_app.passkeys]
+enabled = true
+rp_id = "example.com"
+rp_name = "Example App"
+allowed_origins = ["https://example.com"]
+user_verification = "preferred"
+```
+
+* **JWT Signing Keys & Per-App HS256 Secret Isolation:**
+  * **RS256 / EdDSA (Recommended Default):** Auto-generated and persisted per `app_id` in `auth_signing_keys`, exposed via `/authn/apps/:app/.well-known/jwks.json` for SpectraGQL's `RbacRequestInterceptor`.
+  * **HS256 Secret Precedence:** `signing.hs256_secret_env` → `SPECTRA_JWT_SECRET_<APP_ID_UPPER>` (e.g. `SPECTRA_JWT_SECRET_EXAMPLE_APP`) → global `SPECTRA_JWT_SECRET`. Fails fast in production if no secret is configured.
+
+---
+
+## 1. Built-In `magic-link` Fluxcell (Lightweight Passwordless AuthN)
 
 SpectraFlux ships with a built-in, zero-external-IdP **`magic-link` Fluxcell** mounted by default at `/auth`. It provides passwordless magic links and 6-digit numeric OTPs backed by `internal-storage` and issues `HS256` JWTs compatible with SpectraGQL's `RbacRequestInterceptor`.
 

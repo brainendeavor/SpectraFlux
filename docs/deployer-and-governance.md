@@ -105,3 +105,17 @@ This triggers `POST /admin/api/v1/security/lockdown`, which atomically flips loc
 - `dev_upload_enabled = false`
 
 All subsequent deployment or upload attempts receive `HTTP 403 Forbidden` until administrative unlock.
+
+---
+
+## 7. Per-Fluxcell Capability Gating & Guest Migration Safety
+
+Every Fluxcell operates under least-privilege host capabilities configured via `[fluxcells.<name>].capabilities`:
+
+* **Default Baseline Capabilities** (when `capabilities` is omitted): `["kv", "config", "broker", "db", "services"]`.
+* **Privileged Capabilities (Explicit Opt-In Required):**
+  * `crypto.password` — Enables `host_crypto::argon2_hash` / `argon2_verify_ct`.
+  * `crypto.jwt` — Enables `host_crypto::jwt_sign` / `jwt_verify` / `jwks_json`.
+  * `mailer` — Enables `host_mailer::send` / `get_branding`.
+  * `migrations` — Permits the chassis to apply the Fluxcell's declarative `get_migrations()` DDL on startup/activation.
+* **Guest DDL Fail-Safe:** `deployer.allow_guest_migrations` defaults to `false`, preventing dynamically uploaded `.wasm` modules from running arbitrary PostgreSQL DDL unless explicitly enabled by an operator.

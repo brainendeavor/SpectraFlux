@@ -71,19 +71,19 @@
 * **[`examples/`](examples/)**: Feature-complete sample applications:
   * **[`examples/rust/mailer/`](examples/rust/mailer/)**: Asynchronous invoice mailer and webhook dispatcher.
   * **[`examples/typescript/`](examples/typescript/)**: TypeScript sample applications.
-* **[`fluxcells/`](fluxcells/)**: Pre-built runtime cells:
-  * **[`fluxcells/rust/`](fluxcells/rust/)**: System reference cells (`magic-link`, `webhook`).
+* **[`fluxcells/`](fluxcells/)**: Pre-built hot-swappable runtime cells:
+  * **[`fluxcells/rust/`](fluxcells/rust/)**: System reference cells (`authn`, `magic-link`, `webhook`).
   * **[`fluxcells/typescript/`](fluxcells/typescript/)**: System TypeScript cells.
 
 ---
 
 ## Core Documentation
 
-- **[Authentication (`authn`)](docs/authn.md)**: Built-in `magic-link` passwordless OTP & HS256 JWT issuer, per-tenant `[auth.tenants.<name>]` TTLs and `allowed_domains`, Admin/Deployer token auth, outbound `auth_token_env`, and webhook HMAC-SHA256.
+- **[Authentication (`authn`)](docs/authn.md)**: Dedicated `authn` Fluxcell (`/authn`: email/password Argon2id, magic-link, WebAuthn Passkeys for iPhone/MacBook, rotating refresh tokens, RS256/EdDSA JWKS, per-app `[auth.apps.<id>]` roles & `password_min_length`), lightweight `magic-link`, and Admin/Deployer token auth.
 - **[Downstream Authorization (`authz`)](docs/authz.md)**: Cooperative dual-pillar security with SpectraGQL, consuming verified identity claims with zero cryptographic overhead, fine-grained domain authorization, and PostgreSQL `auth_user_roles`.
-- **[Chassis Runtime Architecture](docs/architecture.md)**: Wasmtime engine pooling, epoch interruption watchdog, and host capability imports (`host_db`, `kv_store`, `host_broker`).
+- **[Chassis Runtime Architecture](docs/architecture.md)**: Wasmtime engine pooling, epoch interruption watchdog, declarative fluxcell migrations (`get_migrations`), scoped multi-app config (`host_config`), and capability-gated host services (`host_db`, auto-namespaced `kv_store`, `host_crypto`, `host_mailer`, `host_broker`).
 - **[Storage Architecture & Decoupled Tiers](docs/authz-and-storage.md)**: Decoupled storage tiers (`internal-storage` vs `fluxcell-storage`), unified `kevy://` URLs, PostgreSQL schema migrations via embedded `dbmate`, and `host_redis` ABI.
-- **[Deployer & Security Governance](docs/deployer-and-governance.md)**: Zero-compiler container invariant (< 25 MB), dynamic staging API, SSRF shield, and emergency lockdown.
+- **[Deployer & Security Governance](docs/deployer-and-governance.md)**: Zero-compiler container invariant (< 25 MB), per-fluxcell `capabilities` gating, `allow_guest_migrations` fail-safe, dynamic staging API, SSRF shield, and emergency lockdown.
 - **[Durable Steps & Resilience](docs/durable-steps-and-resilience.md)**: 80/20 durable step memoization (`ctx.step`), exponential backoff, DLQ routing, and monotonic HLC causality guards.
 - **[Embedded Admin Console & Observability](docs/admin-dashboard.md)**: Real-time execution profiles (p50/p95/p99 latency, fuel, memory), 1GB allotment, sanitized config inspector, and live logs.
 

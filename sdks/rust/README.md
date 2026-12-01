@@ -383,6 +383,31 @@ export_fluxcell!(OrderProcessor);
 
 ## Security & Invariants
 
+### Declarative Migrations, Scoped Config & Privileged Host Capabilities
+
+Fluxcells can optionally declare PostgreSQL migrations and JSON config schemas on the `Fluxcell` trait (automatically exported by `export_fluxcell!` as `get_migrations` and `get_config_schema`):
+
+```rust
+impl Fluxcell for MyCell {
+    fn migrations() -> Vec<MigrationDef> {
+        vec![MigrationDef::new(
+            "20261201000001",
+            "create_items",
+            include_str!("../db/migrations/20261201000001_create_items.sql"),
+        )]
+    }
+
+    fn config_schema() -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "type": "object" }))
+    }
+}
+```
+
+Guest modules also have ergonomic access to scoped per-app config and capability-gated host services:
+- **`Config::get_app_config(app_id)`**: Reads merged `[fluxcells.<name>.config]` + `[fluxcells.<name>.apps.<app_id>]` JSON.
+- **`Crypto::argon2_hash` / `argon2_verify_ct` / `jwt_sign` / `jwt_verify` / `jwks_json`**: Native host crypto (requires `crypto.password` / `crypto.jwt` capabilities).
+- **`Mailer::send` / `get_branding`**: Per-app branded transactional emails (requires `mailer` capability).
+
 * **Hermetic Sandbox:** Fluxcells cannot access arbitrary host files, network sockets, or environment variables directly.
 * **Deterministic Fuel & Epochs:** Infinite loops and blocking operations are terminated safely by the host engine's epoch watchdog.
 * **Immutable Checksums:** Production deployments enforce strict SHA-256 cryptographic verification before staging or activation.

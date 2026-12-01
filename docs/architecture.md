@@ -78,6 +78,8 @@ Every Fluxcell exports the following C-ABI entrypoints:
 5. `get_routes() -> u64`: Returns mounted HTTP routes and supported HTTP methods.
 6. `handle_http(ptr: u32, len: u32) -> u64`: Dispatches synchronous HTTP request.
 7. `handle_event(ptr: u32, len: u32) -> u64`: Dispatches asynchronous event payload.
+8. `get_migrations() -> u64` *(optional)*: Returns declarative `dbmate`-formatted PostgreSQL migrations owned by the Fluxcell (tracked as `<fluxcell>:<version>` in `schema_migrations`, executed only when enabled/activated).
+9. `get_config_schema() -> u64` *(optional)*: Returns JSON Schema describing `[fluxcells.<name>.config]` / `[fluxcells.<name>.apps.<app_id>]`.
 
 ---
 
@@ -97,17 +99,26 @@ Fluxcells execute in a strict sandbox without direct access to sockets, filesyst
 
 ### 3. `kv_store` & `host_redis` (Guest Application State — `fluxcell-storage`)
 - **Engine:** Isolated `fluxcell-storage` tier (Kevy or external Redis/Valkey).
-- **Usage:** Guest application KV operations (`get`/`set`/`delete`) and host-mediated Redis commands (`host_redis::execute`).
+- **Auto-Namespacing:** `kv_store` keys are transparently prefixed with `cell:<fluxcell_name>:` at the host ABI boundary so fluxcells cannot read or overwrite each other's state.
 
 ### 4. `host_broker` (Event Dispatch)
 - Enables guests to publish new events or domain notifications to outbound broker topics (e.g. `orders.completed`, `notifications.email`).
 
-### 5. `host_config` (Read-Only Config Store)
-- Provides read-only access to non-secret key-value pairs defined under `[config]` in `spectra-flux.toml`.
+### 5. `host_config` (Scoped Multi-App Config Store)
+- `host_config::get(key)`: Read-only access to global `[config]` values.
+- `host_config::get_app_config(app_id)`: Returns merged JSON for `[fluxcells.<name>.config]` overlaid with `[fluxcells.<name>.apps.<app_id>]`, hot-reloaded via `DynamicChassisState` (`ArcSwap`).
 
 ### 6. `host_service` (Outbound HTTP/GraphQL Services)
 - Executes outbound REST/GraphQL calls and health checks against services registered under `[services.<name>]`.
 - Supports host-side **`auth_token_env`** Bearer token injection (keeping upstream API tokens out of WASM guest memory) and enforces cloud metadata SSRF blocking.
+
+### 7. `host_crypto` (Privileged Native Crypto — Capability-Gated)
+- Requires `crypto.password` and/or `crypto.jwt` in `[fluxcells.<name>].capabilities`.
+- Keeps OWASP Argon2id (`spawn_blocking` + bounded semaphore) and private JWT signing keys (`RS256` / `EdDSA` / `HS256` `KeyManager`) strictly inside the host runtime — zero private keys ever enter WASM linear memory.
+
+### 8. `host_mailer` (Transactional Email — Capability-Gated)
+- Requires `mailer` in `[fluxcells.<name>].capabilities`.
+- Sends branded per-app emails via `[mailer.apps.<app_id>]` (`resend`, `mailtrap`, `postmark`, `sendgrid`, `smtp`, `console`) without exposing SMTP/API keys to guest WASM modules.
 
 ---
 
