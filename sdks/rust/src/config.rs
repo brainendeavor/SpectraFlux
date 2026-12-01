@@ -10,6 +10,7 @@ mod host_config {
     #[link(wasm_import_module = "host_config")]
     unsafe extern "C" {
         pub fn get(key_ptr: u32, key_len: u32) -> u64;
+        pub fn get_app_config(app_ptr: u32, app_len: u32) -> u64;
     }
 }
 
@@ -57,6 +58,21 @@ impl Config {
     /// Retrieves a configuration value or returns the provided default.
     pub fn get_or(key: &str, default: &str) -> String {
         Self::get(key).unwrap_or_else(|| default.to_string())
+    }
+
+    /// Retrieves merged per-fluxcell, per-app configuration JSON (`[fluxcells.<name>.config]`
+    /// overlaid with `[fluxcells.<name>.apps.<app_id>]`).
+    pub fn get_app_config(app_id: &str) -> serde_json::Value {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let packed = unsafe { host_config::get_app_config(app_id.as_ptr() as u32, app_id.len() as u32) };
+            parse_host_resp::<serde_json::Value>(packed).unwrap_or_else(|_| serde_json::json!({}))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = app_id;
+            serde_json::json!({})
+        }
     }
 }
 

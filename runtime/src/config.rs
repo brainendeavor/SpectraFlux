@@ -84,7 +84,7 @@ fn default_fluxcells() -> HashMap<String, FluxcellConfig> {
     map.insert(
         "authn".to_string(),
         FluxcellConfig {
-            wasm_module: "builtin:authn".to_string(),
+            wasm_module: "fluxcells/authn.wasm".to_string(),
             mount_path: "/authn".to_string(),
             enabled: true,
             subscriptions: Some(vec![
@@ -96,6 +96,18 @@ fn default_fluxcells() -> HashMap<String, FluxcellConfig> {
             timeout_ms: None,
             max_memory_mb: None,
             max_instances: None,
+            capabilities: Some(vec![
+                "db".to_string(),
+                "kv".to_string(),
+                "config".to_string(),
+                "broker".to_string(),
+                "mailer".to_string(),
+                "crypto.password".to_string(),
+                "crypto.jwt".to_string(),
+                "migrations".to_string(),
+            ]),
+            config: serde_json::json!({}),
+            apps: HashMap::new(),
         },
     );
     map.insert(
@@ -112,6 +124,16 @@ fn default_fluxcells() -> HashMap<String, FluxcellConfig> {
             timeout_ms: None,
             max_memory_mb: None,
             max_instances: None,
+            capabilities: Some(vec![
+                "db".to_string(),
+                "kv".to_string(),
+                "config".to_string(),
+                "broker".to_string(),
+                "mailer".to_string(),
+                "crypto.jwt".to_string(),
+            ]),
+            config: serde_json::json!({}),
+            apps: HashMap::new(),
         },
     );
     map.insert(
@@ -128,6 +150,14 @@ fn default_fluxcells() -> HashMap<String, FluxcellConfig> {
             timeout_ms: None,
             max_memory_mb: None,
             max_instances: None,
+            capabilities: Some(vec![
+                "kv".to_string(),
+                "config".to_string(),
+                "broker".to_string(),
+                "services".to_string(),
+            ]),
+            config: serde_json::json!({}),
+            apps: HashMap::new(),
         },
     );
     map
@@ -392,6 +422,7 @@ impl FluxConfig {
                 block_private_networks: false,
                 max_wasm_size_bytes: default_max_wasm_size(),
                 storage_dir: default_storage_dir(),
+                allow_guest_migrations: false,
             },
             resilience: ResilienceConfig::default(),
             mailer: MailerSectionConfig::default(),
@@ -915,6 +946,77 @@ pub struct FluxcellConfig {
     pub max_memory_mb: Option<usize>,
     #[serde(default)]
     pub max_instances: Option<usize>,
+    /// Explicit host capability allowlist (e.g. ["db", "kv", "mailer", "crypto.password", "crypto.jwt", "migrations"]).
+    #[serde(default)]
+    pub capabilities: Option<Vec<String>>,
+    /// Generic fluxcell-scoped configuration (`[fluxcells.<name>.config]`).
+    #[serde(default = "default_empty_json_obj")]
+    pub config: serde_json::Value,
+    /// Per-app configuration overrides (`[fluxcells.<name>.apps.<app_id>]`).
+    #[serde(default, alias = "tenants")]
+    pub apps: HashMap<String, serde_json::Value>,
+}
+
+fn default_empty_json_obj() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+impl FluxcellConfig {
+    /// Returns the effective capability set for this fluxcell.
+    /// Privileged capabilities (`crypto.password`, `crypto.jwt`, `mailer`, `migrations`)
+    /// are NEVER granted implicitly and must be explicitly listed.
+    pub fn effective_capabilities(&self) -> std::collections::HashSet<String> {
+        match &self.capabilities {
+            Some(list) => list.iter().map(|s| s.trim().to_ascii_lowercase()).collect(),
+            None => ["kv", "config", "broker", "db", "services"]
+                .into_iter()
+                .map(|s| s.to_string())
+                .collect(),
+        }
+    }
+
+    /// Merges `[fluxcells.<name>.config]` with `[fluxcells.<name>.apps.<app_id>]` (shallow/deep JSON object merge).
+    pub fn resolve_app_config(&self, app_id: Option<&str>) -> serde_json::Value {
+        let mut merged = if self.config.is_object() {
+            self.config.clone()
+        } else {
+            serde_json::json!({})
+        };
+
+        if let Some(id) = app_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let app_ov = self.apps.get(id).or_else(|| {
+                let lower = id.to_ascii_lowercase();
+                self.apps
+                    .iter()
+                    .find(|(k, _)| k.to_ascii_lowercase() == lower)
+                    .map(|(_, v)| v)
+            });
+            if let Some(ov) = app_ov {
+                merge_json_objects(&mut merged, ov);
+            }
+        }
+        merged
+    }
+}
+
+fn merge_json_objects(base: &mut serde_json::Value, overlay: &serde_json::Value) {
+    match (base, overlay) {
+        (serde_json::Value::Object(b), serde_json::Value::Object(o)) => {
+            for (k, v) in o {
+                match b.get_mut(k) {
+                    Some(existing) if existing.is_object() && v.is_object() => {
+                        merge_json_objects(existing, v);
+                    }
+                    _ => {
+                        b.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (b, o) => {
+            *b = o.clone();
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -953,6 +1055,9 @@ pub struct DeployerConfig {
     pub max_wasm_size_bytes: usize,
     #[serde(default = "default_storage_dir")]
     pub storage_dir: String,
+    /// Fail-safe default: uploaded guest `.wasm` modules cannot execute DDL migrations unless opted in.
+    #[serde(default = "default_false")]
+    pub allow_guest_migrations: bool,
 }
 
 impl Default for DeployerConfig {
@@ -967,6 +1072,7 @@ impl Default for DeployerConfig {
             block_private_networks: true,
             max_wasm_size_bytes: default_max_wasm_size(),
             storage_dir: default_storage_dir(),
+            allow_guest_migrations: false,
         }
     }
 }
@@ -1198,6 +1304,52 @@ pub struct AuthSigningOverride {
     pub hs256_secret_env: Option<String>,
 }
 
+fn default_passkey_uv() -> String {
+    "preferred".to_string()
+}
+
+/// WebAuthn / Passkey Relying Party configuration (global or per-app)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasskeyConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub rp_id: Option<String>,
+    #[serde(default)]
+    pub rp_name: Option<String>,
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
+    #[serde(default = "default_passkey_uv")]
+    pub user_verification: String,
+}
+
+impl Default for PasskeyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            rp_id: None,
+            rp_name: None,
+            allowed_origins: Vec::new(),
+            user_verification: default_passkey_uv(),
+        }
+    }
+}
+
+/// Per-app WebAuthn / Passkey override
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PasskeyOverride {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub rp_id: Option<String>,
+    #[serde(default)]
+    pub rp_name: Option<String>,
+    #[serde(default)]
+    pub allowed_origins: Option<Vec<String>>,
+    #[serde(default)]
+    pub user_verification: Option<String>,
+}
+
 /// App-specific authentication policy overrides (mirrors `[mailer.apps.<app_id>]`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AuthAppConfig {
@@ -1228,6 +1380,10 @@ pub struct AuthAppConfig {
     #[serde(default)]
     pub default_roles: Option<Vec<String>>,
     #[serde(default)]
+    pub allowed_roles: Option<Vec<String>>,
+    #[serde(default)]
+    pub role_permissions: Option<HashMap<String, Vec<String>>>,
+    #[serde(default)]
     pub delivery_mode: Option<TokenDeliveryMode>,
     #[serde(default)]
     pub cookie_name: Option<String>,
@@ -1243,6 +1399,8 @@ pub struct AuthAppConfig {
     pub lockout_duration_secs: Option<u64>,
     #[serde(default)]
     pub signing: Option<AuthSigningOverride>,
+    #[serde(default)]
+    pub passkeys: Option<PasskeyOverride>,
 }
 
 /// Backwards-compatible alias for `AuthAppConfig`
@@ -1265,6 +1423,8 @@ pub struct ResolvedAuthPolicy {
     pub password_min_length: usize,
     pub password_max_length: usize,
     pub default_roles: Vec<String>,
+    pub allowed_roles: Vec<String>,
+    pub role_permissions: HashMap<String, Vec<String>>,
     pub delivery_mode: TokenDeliveryMode,
     pub cookie_name: String,
     pub cookie_same_site: String,
@@ -1273,6 +1433,7 @@ pub struct ResolvedAuthPolicy {
     pub max_failed_logins: u32,
     pub lockout_duration_secs: u64,
     pub signing: AuthSigningConfig,
+    pub passkeys: PasskeyConfig,
 }
 
 impl ResolvedAuthPolicy {
@@ -1362,6 +1523,10 @@ pub struct AuthConfig {
     #[serde(default)]
     pub default_roles: Vec<String>,
     #[serde(default)]
+    pub allowed_roles: Vec<String>,
+    #[serde(default)]
+    pub role_permissions: HashMap<String, Vec<String>>,
+    #[serde(default)]
     pub delivery_mode: TokenDeliveryMode,
     #[serde(default = "default_cookie_name")]
     pub cookie_name: String,
@@ -1377,6 +1542,8 @@ pub struct AuthConfig {
     pub lockout_duration_secs: u64,
     #[serde(default)]
     pub signing: AuthSigningConfig,
+    #[serde(default)]
+    pub passkeys: PasskeyConfig,
     #[serde(default, alias = "tenants")]
     pub apps: HashMap<String, AuthAppConfig>,
 }
@@ -1397,6 +1564,8 @@ impl Default for AuthConfig {
             password_min_length: default_password_min_length(),
             password_max_length: default_password_max_length(),
             default_roles: Vec::new(),
+            allowed_roles: Vec::new(),
+            role_permissions: HashMap::new(),
             delivery_mode: TokenDeliveryMode::default(),
             cookie_name: default_cookie_name(),
             cookie_same_site: default_cookie_same_site(),
@@ -1405,6 +1574,7 @@ impl Default for AuthConfig {
             max_failed_logins: default_max_failed_logins(),
             lockout_duration_secs: default_lockout_duration_secs(),
             signing: AuthSigningConfig::default(),
+            passkeys: PasskeyConfig::default(),
             apps: HashMap::new(),
         }
     }
@@ -1461,6 +1631,25 @@ impl AuthConfig {
             }
         }
 
+        let mut passkeys = self.passkeys.clone();
+        if let Some(ov_pk) = override_cfg.and_then(|ov| ov.passkeys.as_ref()) {
+            if let Some(en) = ov_pk.enabled {
+                passkeys.enabled = en;
+            }
+            if ov_pk.rp_id.is_some() {
+                passkeys.rp_id = ov_pk.rp_id.clone();
+            }
+            if ov_pk.rp_name.is_some() {
+                passkeys.rp_name = ov_pk.rp_name.clone();
+            }
+            if let Some(ref origins) = ov_pk.allowed_origins {
+                passkeys.allowed_origins = origins.clone();
+            }
+            if let Some(ref uv) = ov_pk.user_verification {
+                passkeys.user_verification = uv.clone();
+            }
+        }
+
         match override_cfg {
             Some(ov) => ResolvedAuthPolicy {
                 app_id: resolved_app_id,
@@ -1496,6 +1685,14 @@ impl AuthConfig {
                     .default_roles
                     .clone()
                     .unwrap_or_else(|| self.default_roles.clone()),
+                allowed_roles: ov
+                    .allowed_roles
+                    .clone()
+                    .unwrap_or_else(|| self.allowed_roles.clone()),
+                role_permissions: ov
+                    .role_permissions
+                    .clone()
+                    .unwrap_or_else(|| self.role_permissions.clone()),
                 delivery_mode: ov.delivery_mode.unwrap_or(self.delivery_mode),
                 cookie_name: ov
                     .cookie_name
@@ -1513,6 +1710,7 @@ impl AuthConfig {
                     .unwrap_or(self.lockout_duration_secs)
                     .max(1),
                 signing,
+                passkeys,
             },
             None => ResolvedAuthPolicy {
                 app_id: resolved_app_id,
@@ -1529,6 +1727,8 @@ impl AuthConfig {
                 password_min_length: self.password_min_length.max(8),
                 password_max_length: self.password_max_length.max(16),
                 default_roles: self.default_roles.clone(),
+                allowed_roles: self.allowed_roles.clone(),
+                role_permissions: self.role_permissions.clone(),
                 delivery_mode: self.delivery_mode,
                 cookie_name: self.cookie_name.clone(),
                 cookie_same_site: self.cookie_same_site.clone(),
@@ -1537,6 +1737,7 @@ impl AuthConfig {
                 max_failed_logins: self.max_failed_logins.max(1),
                 lockout_duration_secs: self.lockout_duration_secs.max(1),
                 signing,
+                passkeys,
             },
         }
     }
@@ -1766,6 +1967,9 @@ mod tests {
             timeout_ms: None,
             max_memory_mb: None,
             max_instances: None,
+            capabilities: None,
+            config: serde_json::json!({}),
+            apps: HashMap::new(),
         };
 
         let resolved = cfg.resolve_cell_execution("test_cell", &cell, None, None, None).unwrap();
@@ -1788,6 +1992,9 @@ mod tests {
             timeout_ms: None,
             max_memory_mb: None,
             max_instances: None,
+            capabilities: None,
+            config: serde_json::json!({}),
+            apps: HashMap::new(),
         };
 
         // Guest declares "batch"
@@ -1810,6 +2017,9 @@ mod tests {
             timeout_ms: None,
             max_memory_mb: None,
             max_instances: None,
+            capabilities: None,
+            config: serde_json::json!({}),
+            apps: HashMap::new(),
         };
 
         // Neither host config nor guest provides profile or timeout -> MUST FAIL FAST
@@ -1831,6 +2041,9 @@ mod tests {
             timeout_ms: Some(5), // below MIN_TIMEOUT_MS
             max_memory_mb: None,
             max_instances: None,
+            capabilities: None,
+            config: serde_json::json!({}),
+            apps: HashMap::new(),
         };
         let err_low = cfg.resolve_cell_execution("low_cell", &cell_low, None, None, None).unwrap_err();
         assert!(err_low.to_string().contains("out of bounds"));
@@ -1845,6 +2058,9 @@ mod tests {
             timeout_ms: Some(0),
             max_memory_mb: None,
             max_instances: None,
+            capabilities: None,
+            config: serde_json::json!({}),
+            apps: HashMap::new(),
         };
         let err_zero = cfg.resolve_cell_execution("zero_cell", &cell_zero, None, None, None).unwrap_err();
         assert!(err_zero.to_string().contains("out of bounds"));
@@ -1859,6 +2075,9 @@ mod tests {
             timeout_ms: Some(300_001),
             max_memory_mb: None,
             max_instances: None,
+            capabilities: None,
+            config: serde_json::json!({}),
+            apps: HashMap::new(),
         };
         let err_high = cfg.resolve_cell_execution("high_cell", &cell_high, None, None, None).unwrap_err();
         assert!(err_high.to_string().contains("out of bounds"));

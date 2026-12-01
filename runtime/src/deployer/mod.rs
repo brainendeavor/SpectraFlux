@@ -55,6 +55,10 @@ impl FluxcellDeployer {
         &self.config
     }
 
+    pub fn wasm_host(&self) -> &Arc<crate::wasm::WasmHost> {
+        &self.wasm_host
+    }
+
     pub fn guard(&self) -> &Arc<DeployerGuard> {
         &self.guard
     }

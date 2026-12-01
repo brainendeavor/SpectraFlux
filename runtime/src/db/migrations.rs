@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -10,12 +11,54 @@ pub struct Migration {
     pub raw_sql: &'static str,
 }
 
+/// Owned, serializable migration specification used by both core chassis and fluxcell-owned migrations.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MigrationSpec {
+    pub version: String,
+    pub name: String,
+    pub raw_sql: String,
+}
+
+impl MigrationSpec {
+    pub fn new(version: impl Into<String>, name: impl Into<String>, raw_sql: impl Into<String>) -> Self {
+        Self {
+            version: version.into(),
+            name: name.into(),
+            raw_sql: raw_sql.into(),
+        }
+    }
+
+    pub fn up_sql(&self) -> &str {
+        extract_directive_sql(&self.raw_sql, "-- migrate:up", "-- migrate:down")
+    }
+
+    pub fn down_sql(&self) -> &str {
+        extract_directive_sql(&self.raw_sql, "-- migrate:down", "-- migrate:up")
+    }
+
+    /// Formats the version key stored in `schema_migrations` (`<namespace>:<version>` or bare `<version>`).
+    pub fn tracked_version(&self, namespace: Option<&str>) -> String {
+        match namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ns) => format!("{}:{}", ns, self.version),
+            None => self.version.clone(),
+        }
+    }
+}
+
 impl Migration {
     pub const fn new(version: &'static str, name: &'static str, raw_sql: &'static str) -> Self {
         Self {
             version,
             name,
             raw_sql,
+        }
+    }
+
+    pub fn to_spec(&self) -> MigrationSpec {
+        MigrationSpec {
+            version: self.version.to_string(),
+            name: self.name.to_string(),
+            raw_sql: self.raw_sql.to_string(),
         }
     }
 
@@ -44,33 +87,39 @@ fn extract_directive_sql<'a>(raw: &'a str, target: &str, opposite: &str) -> &'a 
     }
 }
 
-/// The registry of embedded core migrations for SpectraFlux.
+/// The registry of embedded core chassis migrations for SpectraFlux.
+/// Fluxcell-specific tables (e.g., `auth_users`, `auth_signing_keys`) live inside
+/// their respective fluxcells and are applied only when that fluxcell is enabled.
 pub const EMBEDDED_MIGRATIONS: &[Migration] = &[
     Migration::new(
         "20260919000001",
         "create_auth_user_roles",
         include_str!("../../../db/migrations/20260919000001_create_auth_user_roles.sql"),
     ),
-    Migration::new(
-        "20261201000001",
-        "rename_auth_user_roles_tenant_to_app",
-        include_str!("../../../db/migrations/20261201000001_rename_auth_user_roles_tenant_to_app.sql"),
-    ),
-    Migration::new(
-        "20261201000002",
-        "create_auth_users",
-        include_str!("../../../db/migrations/20261201000002_create_auth_users.sql"),
-    ),
-    Migration::new(
-        "20261201000003",
-        "create_auth_signing_keys",
-        include_str!("../../../db/migrations/20261201000003_create_auth_signing_keys.sql"),
-    ),
 ];
 
-/// Idempotently applies all pending embedded migrations against PostgreSQL using the dbmate protocol.
+/// Idempotently applies core chassis embedded migrations against PostgreSQL.
 #[cfg(feature = "postgres")]
 pub async fn run_embedded_migrations(pool: &Arc<deadpool_postgres::Pool>) -> Result<usize> {
+    let specs: Vec<MigrationSpec> = EMBEDDED_MIGRATIONS.iter().map(Migration::to_spec).collect();
+    apply_migrations(pool, None, &specs).await
+}
+
+/// Idempotently applies a batch of `dbmate`-formatted migrations for either the core chassis
+/// (`namespace = None`) or a specific fluxcell (`namespace = Some("authn")`).
+///
+/// Uses a transaction-scoped PostgreSQL advisory lock so concurrent replicas never race on DDL,
+/// and namespaces fluxcell migration versions as `<fluxcell>:<version>` in `schema_migrations`.
+#[cfg(feature = "postgres")]
+pub async fn apply_migrations(
+    pool: &Arc<deadpool_postgres::Pool>,
+    namespace: Option<&str>,
+    migrations: &[MigrationSpec],
+) -> Result<usize> {
+    if migrations.is_empty() {
+        return Ok(0);
+    }
+
     let mut client = pool
         .get()
         .await
@@ -96,14 +145,17 @@ pub async fn run_embedded_migrations(pool: &Arc<deadpool_postgres::Pool>) -> Res
 
     let applied: HashSet<String> = rows.into_iter().map(|r| r.get::<_, String>(0)).collect();
 
-    // 3. Sort migrations chronologically
-    let mut migrations = EMBEDDED_MIGRATIONS.to_vec();
-    migrations.sort_by_key(|m| m.version);
+    // 3. Sort migrations chronologically by version
+    let mut sorted = migrations.to_vec();
+    sorted.sort_by(|a, b| a.version.cmp(&b.version));
 
     let mut applied_count = 0;
+    const MIGRATION_ADVISORY_LOCK_KEY: i64 = 739_182_739_182;
 
-    for m in migrations {
-        if applied.contains(m.version) {
+    for m in sorted {
+        let tracked = m.tracked_version(namespace);
+        // Also skip if bare version was previously applied before namespacing
+        if applied.contains(&tracked) || applied.contains(&m.version) {
             continue;
         }
 
@@ -114,42 +166,66 @@ pub async fn run_embedded_migrations(pool: &Arc<deadpool_postgres::Pool>) -> Res
 
         log::info!(
             "Running database migration: {} ({}) ...",
-            m.version,
+            tracked,
             m.name
         );
 
         let tx = client
             .transaction()
             .await
-            .with_context(|| format!("Failed to start transaction for migration {}", m.version))?;
+            .with_context(|| format!("Failed to start transaction for migration {}", tracked))?;
+
+        tx.execute("SELECT pg_advisory_xact_lock($1)", &[&MIGRATION_ADVISORY_LOCK_KEY])
+            .await
+            .with_context(|| format!("Failed to acquire advisory lock for migration {}", tracked))?;
+
+        // Re-check inside lock in case another replica just applied it
+        let already = tx
+            .query_opt(
+                "SELECT 1 FROM schema_migrations WHERE version = $1 OR version = $2",
+                &[&tracked, &m.version],
+            )
+            .await?
+            .is_some();
+        if already {
+            tx.commit().await?;
+            continue;
+        }
 
         tx.batch_execute(up_sql)
             .await
-            .with_context(|| format!("Failed to execute DDL for migration {}", m.version))?;
+            .with_context(|| format!("Failed to execute DDL for migration {}", tracked))?;
 
         tx.execute(
-            "INSERT INTO schema_migrations (version) VALUES ($1)",
-            &[&m.version],
+            "INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING",
+            &[&tracked],
         )
         .await
-        .with_context(|| format!("Failed to record version {} in schema_migrations", m.version))?;
+        .with_context(|| format!("Failed to record version {} in schema_migrations", tracked))?;
 
         tx.commit()
             .await
-            .with_context(|| format!("Failed to commit transaction for migration {}", m.version))?;
+            .with_context(|| format!("Failed to commit transaction for migration {}", tracked))?;
 
         log::info!(
             "Successfully applied database migration: {} ({})",
-            m.version,
+            tracked,
             m.name
         );
         applied_count += 1;
     }
 
     if applied_count == 0 {
-        log::info!("Database schema is up-to-date (no pending migrations)");
+        log::info!(
+            "Database schema for '{}' is up-to-date (no pending migrations)",
+            namespace.unwrap_or("core")
+        );
     } else {
-        log::info!("Applied {} pending database migration(s)", applied_count);
+        log::info!(
+            "Applied {} pending database migration(s) for '{}'",
+            applied_count,
+            namespace.unwrap_or("core")
+        );
     }
 
     Ok(applied_count)

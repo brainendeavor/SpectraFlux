@@ -151,6 +151,7 @@ impl Default for FluxcellWasmConfig {
 pub struct GuestMetadata {
     pub subscriptions: Vec<String>,
     pub routes: Vec<crate::http::RouteDefinition>,
+    pub migrations: Vec<crate::db::migrations::MigrationSpec>,
     pub version: Option<String>,
     pub git_hash: Option<String>,
     pub build_time: Option<String>,
@@ -167,11 +168,13 @@ struct RegisteredFluxcell {
     circuit_breaker: Arc<WasmCircuitBreaker>,
     subscriptions: Vec<String>,
     routes: Vec<crate::http::RouteDefinition>,
+    migrations: Vec<crate::db::migrations::MigrationSpec>,
     instance_pool: std::sync::Mutex<Vec<(Store<HostState>, Instance)>>,
 }
 
 struct HostState {
     limits: StoreLimits,
+    fluxcell_name: String,
     internal_storage: Option<Arc<dyn crate::storage::FluxStorage>>,
     fluxcell_storage: Option<Arc<dyn crate::storage::FluxStorage>>,
     db_registry: Option<Arc<crate::db::DatabaseRegistry>>,
@@ -180,6 +183,7 @@ struct HostState {
     service_registry: Option<Arc<crate::services::ServiceRegistry>>,
     config_store: Option<Arc<crate::config::ConfigStore>>,
     dynamic_state: Option<Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
+    key_manager: crate::auth_core::jwt::KeyManager,
     active_transactions: HashMap<u64, Box<dyn crate::db::FluxTx>>,
     next_tx_id: u64,
     current_command_id: Option<String>,
@@ -187,6 +191,41 @@ struct HostState {
 }
 
 impl HostState {
+    /// Checks whether this fluxcell has been granted a given host capability.
+    /// Privileged capabilities (`crypto.password`, `crypto.jwt`, `mailer`, `migrations`)
+    /// must be explicitly listed in `[fluxcells.<name>].capabilities`.
+    pub fn has_capability(&self, cap: &str) -> bool {
+        let cap_lower = cap.trim().to_ascii_lowercase();
+        if let Some(ref ds) = self.dynamic_state {
+            let state = ds.load();
+            if let Some(cell_cfg) = state.config.fluxcells.get(&self.fluxcell_name) {
+                return cell_cfg.effective_capabilities().contains(&cap_lower);
+            }
+        }
+        // Safe baseline when no dynamic_state / config entry is attached (unit tests)
+        matches!(cap_lower.as_str(), "kv" | "config" | "broker" | "db" | "services")
+    }
+
+    /// Namespaces guest `fluxcell-storage` keys as `cell:<fluxcell_name>:<key>` to prevent
+    /// cross-fluxcell key collision or snooping.
+    pub fn scoped_kv_key(&self, raw_key: &str) -> String {
+        if self.fluxcell_name.is_empty() {
+            raw_key.to_string()
+        } else {
+            format!("cell:{}:{}", self.fluxcell_name, raw_key)
+        }
+    }
+
+    /// Resolves merged `[fluxcells.<name>.config]` + `[fluxcells.<name>.apps.<app_id>]` JSON.
+    pub fn get_scoped_app_config(&self, app_id: Option<&str>) -> serde_json::Value {
+        if let Some(ref ds) = self.dynamic_state {
+            let state = ds.load();
+            if let Some(cell_cfg) = state.config.fluxcells.get(&self.fluxcell_name) {
+                return cell_cfg.resolve_app_config(app_id);
+            }
+        }
+        serde_json::json!({})
+    }
     pub fn get_config(&self, key: &str) -> Option<String> {
         if let Some(ref ds) = self.dynamic_state {
             let state = ds.load();
@@ -311,6 +350,11 @@ impl WasmHost {
         self.fluxcell_storage.clone()
     }
 
+    #[cfg(feature = "postgres")]
+    pub fn default_pg_pool(&self) -> Option<Arc<deadpool_postgres::Pool>> {
+        self.db_registry.as_ref().and_then(|r| r.default_pg_pool())
+    }
+
     pub fn with_broker(mut self, broker: Option<Arc<dyn crate::broker::BrokerConsumerAdapter>>) -> Self {
         self.broker = broker;
         self
@@ -373,9 +417,11 @@ impl WasmHost {
 
         let cb = Arc::new(WasmCircuitBreaker::new(config.circuit_breaker.clone()));
 
-        // Query guest exports for routes & subscriptions if available
-        let (guest_subs, routes) = self.query_guest_metadata(&module, &config)?;
-        let subscriptions = subscriptions_override.unwrap_or(guest_subs);
+        // Query guest exports for routes, subscriptions & migrations if available
+        let guest_meta = self.inspect_guest_metadata(&module, &config)?;
+        let subscriptions = subscriptions_override.unwrap_or(guest_meta.subscriptions);
+        let routes = guest_meta.routes;
+        let migrations = guest_meta.migrations;
 
         let reg = RegisteredFluxcell {
             name: name.to_string(),
@@ -384,6 +430,7 @@ impl WasmHost {
             circuit_breaker: cb,
             subscriptions,
             routes,
+            migrations,
             instance_pool: std::sync::Mutex::new(Vec::new()),
         };
 
@@ -406,6 +453,7 @@ impl WasmHost {
             .build();
         let host_state = HostState {
             limits,
+            fluxcell_name: String::new(),
             internal_storage: self.internal_storage.clone(),
             fluxcell_storage: self.fluxcell_storage.clone(),
             db_registry: self.db_registry.clone(),
@@ -414,6 +462,7 @@ impl WasmHost {
             service_registry: self.service_registry.clone(),
             config_store: self.config_store.clone(),
             dynamic_state: self.dynamic_state.clone(),
+            key_manager: self.key_manager.clone(),
             active_transactions: HashMap::new(),
             next_tx_id: 1,
             current_command_id: None,
@@ -467,6 +516,17 @@ impl WasmHost {
                                 timeout_ms: r.timeout_ms,
                             })
                             .collect();
+                    }
+                }
+            }
+        }
+
+        // Query get_migrations
+        if let Ok(func) = instance.get_typed_func::<(), u64>(&mut store, "get_migrations") {
+            if let Ok(packed) = func.call(&mut store, ()) {
+                if let Ok(json_str) = self.read_guest_memory_string(&mut store, &instance, packed) {
+                    if let Ok(m_list) = serde_json::from_str::<Vec<crate::db::migrations::MigrationSpec>>(&json_str) {
+                        meta.migrations = m_list;
                     }
                 }
             }
@@ -564,6 +624,14 @@ impl WasmHost {
             .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .map(|f| f.routes.clone())
+    }
+
+    pub fn get_fluxcell_migrations(&self, name: &str) -> Option<Vec<crate::db::migrations::MigrationSpec>> {
+        self.fluxcells
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .map(|f| f.migrations.clone())
     }
 
     pub fn get_fluxcell_subscriptions(&self, name: &str) -> Option<Vec<String>> {
@@ -776,6 +844,7 @@ impl WasmHost {
                         .build();
                     let host_state = HostState {
                         limits,
+                        fluxcell_name: fluxcell.name.clone(),
                         internal_storage: self.internal_storage.clone(),
                         fluxcell_storage: self.fluxcell_storage.clone(),
                         db_registry: self.db_registry.clone(),
@@ -784,6 +853,7 @@ impl WasmHost {
                         service_registry: self.service_registry.clone(),
                         config_store: self.config_store.clone(),
                         dynamic_state: self.dynamic_state.clone(),
+                        key_manager: self.key_manager.clone(),
                         active_transactions: HashMap::new(),
                         next_tx_id: 1,
                         current_command_id: None,
@@ -1233,6 +1303,8 @@ impl WasmHost {
         self.bind_host_broker(&mut linker)?;
         self.bind_host_config(&mut linker)?;
         self.bind_host_service(&mut linker)?;
+        self.bind_host_crypto(&mut linker)?;
+        self.bind_host_mailer(&mut linker)?;
         Ok(linker)
     }
 
@@ -1591,7 +1663,11 @@ impl WasmHost {
                 |mut caller: Caller<'_, HostState>, key_ptr: u32, key_len: u32| -> u64 {
                     let start = std::time::Instant::now();
                     let (key_captured, res): (Option<String>, Result<Option<String>>) = match (|| {
-                        let key = read_string_from_caller(&mut caller, key_ptr, key_len)?;
+                        if !caller.data().has_capability("kv") {
+                            return Err(anyhow!("Capability 'kv' not granted to this fluxcell"));
+                        }
+                        let raw_key = read_string_from_caller(&mut caller, key_ptr, key_len)?;
+                        let key = caller.data().scoped_kv_key(&raw_key);
                         let storage = caller
                             .data()
                             .fluxcell_storage
@@ -1639,7 +1715,11 @@ impl WasmHost {
                  -> u32 {
                     let start = std::time::Instant::now();
                     let (key_captured, res): (Option<String>, Result<bool>) = match (|| {
-                        let key = read_string_from_caller(&mut caller, key_ptr, key_len)?;
+                        if !caller.data().has_capability("kv") {
+                            return Err(anyhow!("Capability 'kv' not granted to this fluxcell"));
+                        }
+                        let raw_key = read_string_from_caller(&mut caller, key_ptr, key_len)?;
+                        let key = caller.data().scoped_kv_key(&raw_key);
                         let val = read_string_from_caller(&mut caller, val_ptr, val_len)?;
                         let storage = caller
                             .data()
@@ -1681,7 +1761,11 @@ impl WasmHost {
                 |mut caller: Caller<'_, HostState>, key_ptr: u32, key_len: u32| -> u32 {
                     let start = std::time::Instant::now();
                     let (key_captured, res): (Option<String>, Result<bool>) = match (|| {
-                        let key = read_string_from_caller(&mut caller, key_ptr, key_len)?;
+                        if !caller.data().has_capability("kv") {
+                            return Err(anyhow!("Capability 'kv' not granted to this fluxcell"));
+                        }
+                        let raw_key = read_string_from_caller(&mut caller, key_ptr, key_len)?;
+                        let key = caller.data().scoped_kv_key(&raw_key);
                         let storage = caller
                             .data()
                             .fluxcell_storage
@@ -1893,6 +1977,240 @@ impl WasmHost {
         linker
             .func_wrap("host-config", "get", handler)
             .map_err(|e| anyhow!("{:#}", e))?;
+
+        let app_cfg_handler = |mut caller: Caller<'_, HostState>, app_ptr: u32, app_len: u32| -> u64 {
+            let res: Result<serde_json::Value> = (|| {
+                let app_id = if app_len == 0 {
+                    String::new()
+                } else {
+                    read_string_from_caller(&mut caller, app_ptr, app_len)?
+                };
+                let app_opt = if app_id.trim().is_empty() {
+                    None
+                } else {
+                    Some(app_id.as_str())
+                };
+                Ok(caller.data().get_scoped_app_config(app_opt))
+            })();
+            let resp = match res {
+                Ok(val) => serde_json::json!({ "ok": val }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        linker
+            .func_wrap("host_config", "get_app_config", app_cfg_handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+        linker
+            .func_wrap("host-config", "get_app_config", app_cfg_handler)
+            .map_err(|e| anyhow!("{:#}", e))?;
+        Ok(())
+    }
+
+    fn bind_host_crypto(&self, linker: &mut Linker<HostState>) -> Result<()> {
+        let hash_handler = |mut caller: Caller<'_, HostState>, pw_ptr: u32, pw_len: u32| -> u64 {
+            let res: Result<String> = (|| {
+                if !caller.data().has_capability("crypto.password") {
+                    return Err(anyhow!("Capability 'crypto.password' not granted"));
+                }
+                let pw = read_string_from_caller(&mut caller, pw_ptr, pw_len)?;
+                run_async(crate::auth_core::password::hash_password(pw))
+            })();
+            let resp = match res {
+                Ok(h) => serde_json::json!({ "ok": h }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        let verify_handler = |mut caller: Caller<'_, HostState>, req_ptr: u32, req_len: u32| -> u64 {
+            let res: Result<bool> = (|| {
+                if !caller.data().has_capability("crypto.password") {
+                    return Err(anyhow!("Capability 'crypto.password' not granted"));
+                }
+                let req_str = read_string_from_caller(&mut caller, req_ptr, req_len)?;
+                let val: serde_json::Value = serde_json::from_str(&req_str)?;
+                let pw = val.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let stored = val.get("stored_hash").and_then(|v| v.as_str()).map(|s| s.to_string());
+                run_async(crate::auth_core::password::verify_password_constant_time(pw, stored))
+            })();
+            let resp = match res {
+                Ok(ok) => serde_json::json!({ "ok": ok }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        let jwt_sign_handler = |mut caller: Caller<'_, HostState>, req_ptr: u32, req_len: u32| -> u64 {
+            let res: Result<String> = (|| {
+                if !caller.data().has_capability("crypto.jwt") {
+                    return Err(anyhow!("Capability 'crypto.jwt' not granted"));
+                }
+                let req_str = read_string_from_caller(&mut caller, req_ptr, req_len)?;
+                let val: serde_json::Value = serde_json::from_str(&req_str)?;
+                let app_id = val.get("app_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let claims: crate::auth_core::jwt::AccessTokenClaims = serde_json::from_value(
+                    val.get("claims").cloned().unwrap_or(serde_json::Value::Null),
+                )?;
+                let signing_cfg = if let Some(ref ds) = caller.data().dynamic_state {
+                    ds.load().config.auth.resolve_for_app(if app_id.is_empty() { None } else { Some(&app_id) }).signing
+                } else {
+                    crate::config::AuthSigningConfig::default()
+                };
+                let km = caller.data().key_manager.clone();
+                #[cfg(feature = "postgres")]
+                let pg_pool = caller.data().db_registry.as_ref().and_then(|r| r.default_pg_pool());
+                run_async(km.mint_jwt(
+                    &app_id,
+                    &claims,
+                    &signing_cfg,
+                    #[cfg(feature = "postgres")]
+                    pg_pool.as_ref(),
+                ))
+            })();
+            let resp = match res {
+                Ok(jwt) => serde_json::json!({ "ok": jwt }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        let jwt_verify_handler = |mut caller: Caller<'_, HostState>, req_ptr: u32, req_len: u32| -> u64 {
+            let res: Result<crate::auth_core::jwt::AccessTokenClaims> = (|| {
+                if !caller.data().has_capability("crypto.jwt") {
+                    return Err(anyhow!("Capability 'crypto.jwt' not granted"));
+                }
+                let req_str = read_string_from_caller(&mut caller, req_ptr, req_len)?;
+                let val: serde_json::Value = serde_json::from_str(&req_str)?;
+                let app_id = val.get("app_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let token = val.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let signing_cfg = if let Some(ref ds) = caller.data().dynamic_state {
+                    ds.load().config.auth.resolve_for_app(if app_id.is_empty() { None } else { Some(&app_id) }).signing
+                } else {
+                    crate::config::AuthSigningConfig::default()
+                };
+                let km = caller.data().key_manager.clone();
+                #[cfg(feature = "postgres")]
+                let pg_pool = caller.data().db_registry.as_ref().and_then(|r| r.default_pg_pool());
+                run_async(km.verify_jwt(
+                    &app_id,
+                    &token,
+                    &signing_cfg,
+                    #[cfg(feature = "postgres")]
+                    pg_pool.as_ref(),
+                ))
+            })();
+            let resp = match res {
+                Ok(claims) => serde_json::json!({ "ok": claims }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        let jwks_handler = |mut caller: Caller<'_, HostState>, app_ptr: u32, app_len: u32| -> u64 {
+            let res: Result<serde_json::Value> = (|| {
+                if !caller.data().has_capability("crypto.jwt") {
+                    return Err(anyhow!("Capability 'crypto.jwt' not granted"));
+                }
+                let app_id = if app_len == 0 {
+                    String::new()
+                } else {
+                    read_string_from_caller(&mut caller, app_ptr, app_len)?
+                };
+                let signing_cfg = if let Some(ref ds) = caller.data().dynamic_state {
+                    ds.load().config.auth.resolve_for_app(if app_id.is_empty() { None } else { Some(&app_id) }).signing
+                } else {
+                    crate::config::AuthSigningConfig::default()
+                };
+                let km = caller.data().key_manager.clone();
+                #[cfg(feature = "postgres")]
+                let pg_pool = caller.data().db_registry.as_ref().and_then(|r| r.default_pg_pool());
+                Ok(run_async(async move {
+                    km.get_jwks_json(
+                        &app_id,
+                        &signing_cfg,
+                        #[cfg(feature = "postgres")]
+                        pg_pool.as_ref(),
+                    )
+                    .await
+                }))
+            })();
+            let resp = match res {
+                Ok(jwks) => serde_json::json!({ "ok": jwks }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        linker.func_wrap("host_crypto", "argon2_hash", hash_handler).map_err(|e| anyhow!("{:#}", e))?;
+        linker.func_wrap("host_crypto", "argon2_verify_ct", verify_handler).map_err(|e| anyhow!("{:#}", e))?;
+        linker.func_wrap("host_crypto", "jwt_sign", jwt_sign_handler).map_err(|e| anyhow!("{:#}", e))?;
+        linker.func_wrap("host_crypto", "jwt_verify", jwt_verify_handler).map_err(|e| anyhow!("{:#}", e))?;
+        linker.func_wrap("host_crypto", "jwks_json", jwks_handler).map_err(|e| anyhow!("{:#}", e))?;
+        Ok(())
+    }
+
+    fn bind_host_mailer(&self, linker: &mut Linker<HostState>) -> Result<()> {
+        let send_handler = |mut caller: Caller<'_, HostState>, req_ptr: u32, req_len: u32| -> u64 {
+            let res: Result<()> = (|| {
+                if !caller.data().has_capability("mailer") {
+                    return Err(anyhow!("Capability 'mailer' not granted"));
+                }
+                let req_str = read_string_from_caller(&mut caller, req_ptr, req_len)?;
+                let val: serde_json::Value = serde_json::from_str(&req_str)?;
+                let app_id = val.get("app_id").and_then(|v| v.as_str()).unwrap_or("");
+                let to = val.get("to").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("Missing 'to'"))?;
+                let subject = val.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+                let html = val.get("html").and_then(|v| v.as_str()).unwrap_or("");
+                let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("");
+
+                let mailer_cfg = if let Some(ref ds) = caller.data().dynamic_state {
+                    ds.load().mailer_registry.get_config(if app_id.is_empty() { None } else { Some(app_id) }).clone()
+                } else {
+                    crate::mailer::MailerConfig::from_env()
+                };
+                run_async(crate::mailer::send_transactional_email(&mailer_cfg, to, subject, html, text))
+                    .map_err(|e| anyhow!("{}", e))
+            })();
+            let resp = match res {
+                Ok(()) => serde_json::json!({ "ok": true }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        let branding_handler = |mut caller: Caller<'_, HostState>, app_ptr: u32, app_len: u32| -> u64 {
+            let res: Result<serde_json::Value> = (|| {
+                if !caller.data().has_capability("mailer") {
+                    return Err(anyhow!("Capability 'mailer' not granted"));
+                }
+                let app_id = if app_len == 0 {
+                    String::new()
+                } else {
+                    read_string_from_caller(&mut caller, app_ptr, app_len)?
+                };
+                let mailer_cfg = if let Some(ref ds) = caller.data().dynamic_state {
+                    ds.load().mailer_registry.get_config(if app_id.is_empty() { None } else { Some(&app_id) }).clone()
+                } else {
+                    crate::mailer::MailerConfig::from_env()
+                };
+                Ok(serde_json::json!({
+                    "app_name": mailer_cfg.app_name,
+                    "logo_url": mailer_cfg.logo_url,
+                    "accent_color": mailer_cfg.accent_color,
+                    "base_url": mailer_cfg.base_url,
+                }))
+            })();
+            let resp = match res {
+                Ok(v) => serde_json::json!({ "ok": v }),
+                Err(e) => serde_json::json!({ "err": format!("{:#}", e) }),
+            };
+            write_string_to_caller(&mut caller, &resp.to_string()).unwrap_or(0)
+        };
+
+        linker.func_wrap("host_mailer", "send", send_handler).map_err(|e| anyhow!("{:#}", e))?;
+        linker.func_wrap("host_mailer", "get_branding", branding_handler).map_err(|e| anyhow!("{:#}", e))?;
         Ok(())
     }
 
@@ -2715,9 +3033,11 @@ mod tests {
         let leak_in_internal = run_async(internal_store.get("user_session")).unwrap();
         assert_eq!(leak_in_internal, None, "KV store key must not leak into internal storage");
 
-        // Verify fluxcell storage has kv key but NOT checkpoint
-        let kv = run_async(fluxcell_store.get("user_session")).unwrap();
+        // Verify fluxcell storage has auto-namespaced kv key (`cell:<name>:<key>`) and NOT raw key or checkpoint
+        let kv = run_async(fluxcell_store.get("cell:tier-cell:user_session")).unwrap();
         assert_eq!(kv.as_deref(), Some("user_123_data"));
+        let raw_leak = run_async(fluxcell_store.get("user_session")).unwrap();
+        assert_eq!(raw_leak, None, "Un-namespaced key must not exist in fluxcell storage");
         let leak_in_fluxcell = run_async(fluxcell_store.get("chk:cmd-tier-test-01:step_auth")).unwrap();
         assert_eq!(leak_in_fluxcell, None, "Checkpoint must not leak into fluxcell storage");
     }

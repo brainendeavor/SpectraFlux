@@ -172,10 +172,11 @@ health_check_path = "/v1/status" # Optional: default is "/health"
 # =============================================================================
 # Pre-packaged, out-of-the-box fluxcells bundled with the appliance.
 [fluxcells.authn]
-wasm_module = "builtin:authn"
+wasm_module = "fluxcells/authn.wasm"
 mount_path = "/authn"
 profile = "extended"
 enabled = true
+capabilities = ["db", "kv", "config", "broker", "mailer", "crypto.password", "crypto.jwt", "migrations"]
 subscriptions = ["auth.magic_link", "auth.password_reset", "mutation.requestmagiclink"]
 
 [fluxcells.magic_link]
