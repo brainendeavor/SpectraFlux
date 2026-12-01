@@ -494,9 +494,15 @@ impl EventProcessor {
             let payload_val: Option<serde_json::Value> = serde_json::from_slice(&msg.payload).ok();
             let payload_ref = payload_val.as_ref();
 
-            let tenant_override = payload_ref.and_then(|val| {
-                val.pointer("/request/gql/jsonBody/variables/tenant")
+            let app_override = payload_ref.and_then(|val| {
+                val.pointer("/request/gql/jsonBody/variables/app_id")
+                    .or_else(|| val.pointer("/request/gql/jsonBody/variables/app"))
+                    .or_else(|| val.pointer("/request/gql/jsonBody/variables/tenant"))
+                    .or_else(|| val.pointer("/variables/app_id"))
+                    .or_else(|| val.pointer("/variables/app"))
                     .or_else(|| val.pointer("/variables/tenant"))
+                    .or_else(|| val.pointer("/app_id"))
+                    .or_else(|| val.pointer("/app"))
                     .or_else(|| val.pointer("/tenant"))
                     .or_else(|| val.pointer("/appName"))
                     .and_then(|v| v.as_str())
@@ -505,9 +511,9 @@ impl EventProcessor {
 
             let auth_policy = if let Some(ds) = &self.dynamic_state {
                 let s = ds.load();
-                s.config.auth.resolve_for_tenant(tenant_override.as_deref())
+                s.config.auth.resolve_for_app(app_override.as_deref())
             } else {
-                crate::config::AuthConfig::default().resolve_for_tenant(tenant_override.as_deref())
+                crate::config::AuthConfig::default().resolve_for_app(app_override.as_deref())
             };
 
             let email_opt = payload_ref.and_then(|val| {
@@ -531,7 +537,7 @@ impl EventProcessor {
                             status: "rejected".to_string(),
                             input_preview: Some(serde_json::json!({
                                 "email": e,
-                                "tenant": tenant_override,
+                                "app_id": app_override,
                             })),
                             output_preview: Some(serde_json::json!({
                                 "status": "rejected",
@@ -560,7 +566,7 @@ impl EventProcessor {
                         duration_ms: step_duration_ms,
                         status: "rejected".to_string(),
                         input_preview: Some(serde_json::json!({
-                            "tenant": tenant_override,
+                            "app_id": app_override,
                         })),
                         output_preview: Some(serde_json::json!({
                             "status": "rejected",
@@ -606,7 +612,8 @@ impl EventProcessor {
             let otp_ttl = auth_policy.magic_link_ttl_secs;
             let stored_value = serde_json::json!({
                 "email": email,
-                "tenant": tenant_override,
+                "app_id": app_override,
+                "tenant": app_override,
             })
             .to_string();
 
@@ -646,10 +653,10 @@ impl EventProcessor {
                 },
             ];
 
-            // Resolve dynamic mailer configuration (tenant override > dynamic chassis state > 12-factor defaults)
+            // Resolve dynamic mailer configuration (app override > dynamic chassis state > 12-factor defaults)
             let mailer_cfg = if let Some(ds) = &self.dynamic_state {
                 let s = ds.load();
-                s.mailer_registry.get_config(tenant_override.as_deref()).clone()
+                s.mailer_registry.get_config(app_override.as_deref()).clone()
             } else {
                 crate::mailer::MailerConfig::from_env()
             };
@@ -700,7 +707,7 @@ impl EventProcessor {
                     "email": email,
                     "appName": branding.app_name,
                     "provider": format!("{:?}", mailer_cfg.provider),
-                    "tenant": tenant_override,
+                    "app_id": app_override,
                 })),
                 output_preview: Some(serde_json::json!({
                     "status": "minted",

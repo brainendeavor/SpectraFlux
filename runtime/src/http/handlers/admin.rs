@@ -305,8 +305,8 @@ where
                 warnings.push("No fluxcells configured".to_string());
             }
 
-            let mut tenants: Vec<String> = cfg.mailer.tenants.keys().cloned().collect();
-            tenants.sort();
+            let mut apps: Vec<String> = cfg.mailer.apps.keys().cloned().collect();
+            apps.sort();
 
             let summary = serde_json::json!({
                 "host": cfg.host,
@@ -319,8 +319,10 @@ where
                 "fluxcells_count": cfg.fluxcells.len(),
                 "profiles_count": cfg.profiles.len(),
                 "mailer_provider": cfg.mailer.provider.as_deref().unwrap_or("console"),
-                "tenants_count": cfg.mailer.tenants.len(),
-                "tenants": tenants,
+                "apps_count": cfg.mailer.apps.len(),
+                "apps": apps,
+                "tenants_count": cfg.mailer.apps.len(),
+                "tenants": apps,
             });
 
             json_response(

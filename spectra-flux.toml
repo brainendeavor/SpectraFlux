@@ -171,6 +171,13 @@ health_check_path = "/v1/status" # Optional: default is "/health"
 # Static Built-in Fluxcells
 # =============================================================================
 # Pre-packaged, out-of-the-box fluxcells bundled with the appliance.
+[fluxcells.authn]
+wasm_module = "builtin:authn"
+mount_path = "/authn"
+profile = "extended"
+enabled = true
+subscriptions = ["auth.magic_link", "auth.password_reset", "mutation.requestmagiclink"]
+
 [fluxcells.magic_link]
 wasm_module = "fluxcells/magic_link.wasm"
 mount_path = "/auth"
@@ -243,14 +250,48 @@ base_url = "http://localhost:8081"
 # from_email = "auth@yourdomain.com"
 # base_url = "https://yourdomain.com"
 
-# Example: Multi-tenant Mailer Profile Override
-# [mailer.tenants.my_tenant]
+# Example: Multi-app Mailer Profile Override (alias: [mailer.tenants.<app_id>])
+# [mailer.apps.my_app]
 # provider = "resend"
-# api_key = "re_tenant_key"
-# from_email = "auth@mytenant.com"
-# from_name = "My Tenant App"
-# app_name = "My Tenant"
-# base_url = "https://mytenant.com"
+# api_key = "re_app_key"
+# from_email = "auth@myapp.example.com"
+# from_name = "My App"
+# app_name = "My App"
+# base_url = "https://myapp.example.com"
+
+# =============================================================================
+# Built-In Multi-App Authentication Policy ([auth] & [auth.apps.<app_id>])
+# =============================================================================
+[auth]
+signup_mode = "open"
+require_email_verification = true
+allow_password_login = true
+allow_magic_link_login = true
+magic_link_ttl_secs = 900
+access_ttl_secs = 900
+refresh_ttl_secs = 2592000
+password_min_length = 12
+password_max_length = 128
+default_roles = []
+delivery_mode = "json"
+cookie_name = "spectra_refresh"
+cookie_same_site = "Lax"
+cookie_secure = true
+max_failed_logins = 5
+lockout_duration_secs = 900
+
+[auth.signing]
+alg = "RS256"
+
+# Example: Per-App Auth Policy Override (alias: [auth.tenants.<app_id>])
+# [auth.apps.my_app]
+# signup_mode = "invite_only"
+# allowed_domains = ["myapp.example.com"]
+# default_roles = ["member"]
+# delivery_mode = "dual"
+# access_ttl_secs = 600
+# [auth.apps.my_app.signing]
+# alg = "EdDSA"
 
 # =============================================================================
 # Authentication Policy & Per-Tenant Overrides (Magic-Link OTP & Sessions)

@@ -168,52 +168,57 @@ impl MailerConfig {
         }
     }
 
-    /// Applies tenant-specific configuration overrides on top of base mailer configuration
-    pub fn apply_tenant_overrides(&mut self, tenant: &crate::config::MailerTenantConfig) {
-        if let Some(p) = &tenant.provider {
+    /// Applies app-specific configuration overrides on top of base mailer configuration
+    pub fn apply_app_overrides(&mut self, app_cfg: &crate::config::MailerAppConfig) {
+        if let Some(p) = &app_cfg.provider {
             if let Some(parsed) = parse_provider(p) {
                 self.provider = parsed;
             }
         }
-        if let Some(k) = &tenant.api_key {
+        if let Some(k) = &app_cfg.api_key {
             self.api_key = Some(k.clone());
         }
-        if let Some(e) = &tenant.from_email {
+        if let Some(e) = &app_cfg.from_email {
             self.from_email = e.clone();
         }
-        if let Some(n) = &tenant.from_name {
+        if let Some(n) = &app_cfg.from_name {
             self.from_name = n.clone();
         }
-        if let Some(a) = &tenant.app_name {
+        if let Some(a) = &app_cfg.app_name {
             self.app_name = a.clone();
         }
-        if let Some(l) = &tenant.logo_url {
+        if let Some(l) = &app_cfg.logo_url {
             self.logo_url = Some(l.clone());
         }
-        if let Some(c) = &tenant.accent_color {
+        if let Some(c) = &app_cfg.accent_color {
             self.accent_color = Some(c.clone());
         }
-        if let Some(b) = &tenant.base_url {
+        if let Some(b) = &app_cfg.base_url {
             self.base_url = b.trim_end_matches('/').to_string();
         }
-        if let Some(m) = &tenant.mailtrap_inbox_id {
+        if let Some(m) = &app_cfg.mailtrap_inbox_id {
             self.mailtrap_inbox_id = Some(m.clone());
         }
-        if let Some(h) = &tenant.smtp_host {
+        if let Some(h) = &app_cfg.smtp_host {
             self.smtp_host = Some(h.clone());
         }
-        if let Some(p) = tenant.smtp_port {
+        if let Some(p) = app_cfg.smtp_port {
             self.smtp_port = Some(p);
         }
-        if let Some(u) = &tenant.smtp_user {
+        if let Some(u) = &app_cfg.smtp_user {
             self.smtp_user = Some(u.clone());
         }
-        if let Some(pass) = &tenant.smtp_pass {
+        if let Some(pass) = &app_cfg.smtp_pass {
             self.smtp_pass = Some(pass.clone());
         }
-        if let Some(s) = tenant.smtp_secure {
+        if let Some(s) = app_cfg.smtp_secure {
             self.smtp_secure = s;
         }
+    }
+
+    /// Backwards-compatible alias for `apply_app_overrides`
+    pub fn apply_tenant_overrides(&mut self, tenant: &crate::config::MailerAppConfig) {
+        self.apply_app_overrides(tenant);
     }
 
     /// Returns a sanitized JSON representation of mailer configuration for administrative inspection.
@@ -256,18 +261,18 @@ impl MailerConfig {
     }
 }
 
-/// Multi-tenant Mailer Registry managing default provider configuration and named tenant profiles.
+/// Multi-app Mailer Registry managing default provider configuration and named app profiles.
 #[derive(Debug, Clone)]
 pub struct MailerRegistry {
     pub default_config: MailerConfig,
-    pub tenants: std::collections::HashMap<String, MailerConfig>,
+    pub apps: std::collections::HashMap<String, MailerConfig>,
 }
 
 impl MailerRegistry {
     pub fn new(default_config: MailerConfig) -> Self {
         Self {
             default_config,
-            tenants: std::collections::HashMap::new(),
+            apps: std::collections::HashMap::new(),
         }
     }
 
@@ -319,32 +324,32 @@ impl MailerRegistry {
             base.smtp_secure = s;
         }
 
-        let mut tenants = std::collections::HashMap::new();
-        for (tenant_name, tenant_cfg) in &section.tenants {
-            let mut t_cfg = base.clone();
-            t_cfg.apply_tenant_overrides(tenant_cfg);
-            tenants.insert(tenant_name.clone(), t_cfg);
+        let mut apps = std::collections::HashMap::new();
+        for (app_id, app_cfg) in &section.apps {
+            let mut a_cfg = base.clone();
+            a_cfg.apply_app_overrides(app_cfg);
+            apps.insert(app_id.clone(), a_cfg);
         }
 
         Self {
             default_config: base,
-            tenants,
+            apps,
         }
     }
 
-    /// Resolves active mailer configuration for an optional tenant identifier.
-    /// Falls back to default chassis mailer configuration if tenant is not specified or unmapped.
-    pub fn get_config(&self, tenant: Option<&str>) -> &MailerConfig {
-        if let Some(t) = tenant {
-            let trimmed = t.trim();
-            if let Some(cfg) = self.tenants.get(trimmed) {
+    /// Resolves active mailer configuration for an optional app identifier.
+    /// Falls back to default chassis mailer configuration if app is not specified or unmapped.
+    pub fn get_config(&self, app_id: Option<&str>) -> &MailerConfig {
+        if let Some(a) = app_id {
+            let trimmed = a.trim();
+            if let Some(cfg) = self.apps.get(trimmed) {
                 return cfg;
             }
-            let t_lower = trimmed.to_lowercase();
-            if let Some(cfg) = self.tenants.get(&t_lower) {
+            let a_lower = trimmed.to_lowercase();
+            if let Some(cfg) = self.apps.get(&a_lower) {
                 return cfg;
             }
-            for (k, v) in &self.tenants {
+            for (k, v) in &self.apps {
                 if k.eq_ignore_ascii_case(trimmed) {
                     return v;
                 }
@@ -353,18 +358,21 @@ impl MailerRegistry {
         &self.default_config
     }
 
-    /// Returns a sanitized JSON representation containing default configuration and all tenant profiles.
+    /// Returns a sanitized JSON representation containing default configuration and all app profiles.
     pub fn to_sanitized_json(&self) -> serde_json::Value {
         let mut def_val = self.default_config.to_sanitized_json();
-        let mut tenants_map = serde_json::Map::new();
+        let mut apps_map = serde_json::Map::new();
 
-        for (name, cfg) in &self.tenants {
-            tenants_map.insert(name.clone(), cfg.to_sanitized_json());
+        for (name, cfg) in &self.apps {
+            apps_map.insert(name.clone(), cfg.to_sanitized_json());
         }
 
         if let Some(obj) = def_val.as_object_mut() {
-            obj.insert("tenantsCount".to_string(), serde_json::json!(self.tenants.len()));
-            obj.insert("tenants".to_string(), serde_json::Value::Object(tenants_map));
+            obj.insert("appsCount".to_string(), serde_json::json!(self.apps.len()));
+            obj.insert("apps".to_string(), serde_json::Value::Object(apps_map.clone()));
+            // Backwards-compatible fields for admin UI / legacy clients
+            obj.insert("tenantsCount".to_string(), serde_json::json!(self.apps.len()));
+            obj.insert("tenants".to_string(), serde_json::Value::Object(apps_map));
         }
         def_val
     }
@@ -757,8 +765,8 @@ mod tests {
         tenant_beta.from_name = Some("Tenant Beta System".to_string());
         tenant_beta.app_name = Some("Tenant Beta".to_string());
 
-        section.tenants.insert("tenant_alpha".to_string(), tenant_alpha);
-        section.tenants.insert("tenant_beta".to_string(), tenant_beta);
+        section.apps.insert("tenant_alpha".to_string(), tenant_alpha);
+        section.apps.insert("tenant_beta".to_string(), tenant_beta);
 
         let registry = MailerRegistry::from_config(&section);
 
