@@ -107,6 +107,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                     }
                 }
                 let is_default = name == "default";
+                db_registry.register_pg_pool(db.pool(), is_default);
                 db_registry.register(name, Arc::new(db), is_default);
                 log::info!("Database '{}' registered", name);
             }
@@ -124,6 +125,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                             log::warn!("Failed to auto-run dbmate migrations for default database: {:#}", e);
                         }
                     }
+                    db_registry.register_pg_pool(db.pool(), true);
                     db_registry.register("default", Arc::new(db), true);
                     log::info!("Registered default database from config.database");
                 }
@@ -185,6 +187,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
             let mut routes = wasm_host.get_fluxcell_routes(name).unwrap_or_default();
             if routes.is_empty() {
                 routes = match name.as_str() {
+                    "authn" => crate::http::handlers::authn::authn_routes(),
                     "magic_link" | "magic-link" => vec![
                         RouteDefinition::new("GET", "/verify", "Verify magic link token"),
                         RouteDefinition::new("POST", "/verify", "Redeem magic link token"),
@@ -211,6 +214,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
         } else {
             // Built-in fallback routes if wasm module file doesn't exist yet
             let builtin_routes = match name.as_str() {
+                "authn" => crate::http::handlers::authn::authn_routes(),
                 "magic_link" | "magic-link" => vec![
                     RouteDefinition::new("GET", "/verify", "Verify magic link token"),
                     RouteDefinition::new("POST", "/verify", "Redeem magic link token"),
