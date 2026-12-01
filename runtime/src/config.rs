@@ -41,6 +41,8 @@ pub struct FluxConfig {
     pub resilience: ResilienceConfig,
     #[serde(default)]
     pub mailer: MailerSectionConfig,
+    #[serde(default)]
+    pub auth: AuthConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +74,7 @@ impl Default for FluxConfig {
             deployer: DeployerConfig::default(),
             resilience: ResilienceConfig::default(),
             mailer: MailerSectionConfig::default(),
+            auth: AuthConfig::default(),
         }
     }
 }
@@ -236,6 +239,25 @@ impl FluxConfig {
                     cfg.config.insert(rest.to_lowercase(), v);
                 }
             }
+            // Auth TTL overrides
+            if let Ok(v) = std::env::var("FLUX__AUTH__MAGIC_LINK_TTL_SECS")
+                .or_else(|_| std::env::var("FLUX_AUTH_MAGIC_LINK_TTL_SECS"))
+            {
+                if let Ok(secs) = v.trim().parse::<u64>() {
+                    if secs > 0 {
+                        cfg.auth.magic_link_ttl_secs = secs;
+                    }
+                }
+            }
+            if let Ok(v) = std::env::var("FLUX__AUTH__SESSION_TTL_SECS")
+                .or_else(|_| std::env::var("FLUX_AUTH_SESSION_TTL_SECS"))
+            {
+                if let Ok(secs) = v.trim().parse::<u64>() {
+                    if secs > 0 {
+                        cfg.auth.session_ttl_secs = secs;
+                    }
+                }
+            }
             cfg.sync_storage_tiers();
         };
 
@@ -356,6 +378,7 @@ impl FluxConfig {
             },
             resilience: ResilienceConfig::default(),
             mailer: MailerSectionConfig::default(),
+            auth: AuthConfig::default(),
         }
     }
 
@@ -1043,6 +1066,124 @@ pub struct MailerSectionConfig {
     pub smtp_secure: Option<bool>,
     #[serde(default)]
     pub tenants: HashMap<String, MailerTenantConfig>,
+}
+
+fn default_magic_link_ttl_secs() -> u64 {
+    900 // 15 minutes
+}
+
+fn default_session_ttl_secs() -> u64 {
+    86_400 // 24 hours
+}
+
+/// Tenant/app-specific authentication policy overrides (mirrors `[mailer.tenants.<name>]`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AuthTenantConfig {
+    #[serde(default)]
+    pub magic_link_ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub session_ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub allowed_domains: Option<Vec<String>>,
+}
+
+/// Resolved authentication policy for a specific tenant/app (or global default)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAuthPolicy {
+    pub magic_link_ttl_secs: u64,
+    pub session_ttl_secs: u64,
+    pub allowed_domains: Vec<String>,
+}
+
+impl ResolvedAuthPolicy {
+    /// Validate basic email syntax and (if configured) domain allowlist.
+    pub fn validate_email(&self, email: &str) -> std::result::Result<(), &'static str> {
+        let trimmed = email.trim();
+        if trimmed.is_empty() || trimmed.len() > 254 {
+            return Err("Email address is empty or exceeds maximum length");
+        }
+        if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("Email address contains invalid whitespace or control characters");
+        }
+        let mut parts = trimmed.split('@');
+        let local = parts.next().unwrap_or("");
+        let domain = parts.next().unwrap_or("");
+        if local.is_empty() || domain.is_empty() || parts.next().is_some() {
+            return Err("Email address must contain a single '@' separating local and domain parts");
+        }
+        if !domain.contains('.') || domain.starts_with('.') || domain.ends_with('.') {
+            return Err("Email domain must contain a valid dot-separated hostname");
+        }
+        if !self.allowed_domains.is_empty() {
+            let domain_lower = domain.to_ascii_lowercase();
+            let permitted = self.allowed_domains.iter().any(|allowed| {
+                let a = allowed.trim().trim_start_matches('@').to_ascii_lowercase();
+                !a.is_empty() && domain_lower == a
+            });
+            if !permitted {
+                return Err("Email domain is not in the allowed_domains policy for this tenant");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Global authentication configuration section with per-tenant/app overrides
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthConfig {
+    #[serde(default = "default_magic_link_ttl_secs")]
+    pub magic_link_ttl_secs: u64,
+    #[serde(default = "default_session_ttl_secs")]
+    pub session_ttl_secs: u64,
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
+    #[serde(default)]
+    pub tenants: HashMap<String, AuthTenantConfig>,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            magic_link_ttl_secs: default_magic_link_ttl_secs(),
+            session_ttl_secs: default_session_ttl_secs(),
+            allowed_domains: Vec::new(),
+            tenants: HashMap::new(),
+        }
+    }
+}
+
+impl AuthConfig {
+    pub fn resolve_for_tenant(&self, tenant: Option<&str>) -> ResolvedAuthPolicy {
+        let override_cfg = tenant.and_then(|t| {
+            let key = t.trim();
+            if key.is_empty() {
+                return None;
+            }
+            self.tenants.get(key).or_else(|| {
+                let lower = key.to_ascii_lowercase();
+                self.tenants
+                    .iter()
+                    .find(|(k, _)| k.to_ascii_lowercase() == lower)
+                    .map(|(_, v)| v)
+            })
+        });
+
+        match override_cfg {
+            Some(ov) => ResolvedAuthPolicy {
+                magic_link_ttl_secs: ov.magic_link_ttl_secs.unwrap_or(self.magic_link_ttl_secs).max(1),
+                session_ttl_secs: ov.session_ttl_secs.unwrap_or(self.session_ttl_secs).max(1),
+                allowed_domains: ov
+                    .allowed_domains
+                    .clone()
+                    .unwrap_or_else(|| self.allowed_domains.clone()),
+            },
+            None => ResolvedAuthPolicy {
+                magic_link_ttl_secs: self.magic_link_ttl_secs.max(1),
+                session_ttl_secs: self.session_ttl_secs.max(1),
+                allowed_domains: self.allowed_domains.clone(),
+            },
+        }
+    }
 }
 
 #[cfg(test)]

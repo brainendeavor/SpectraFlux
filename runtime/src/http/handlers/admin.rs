@@ -76,30 +76,39 @@ fn get_process_rss_bytes() -> Option<u64> {
 }
 
 
-pub fn is_admin_authorized(headers: &hyper::HeaderMap, query_string: Option<&str>) -> bool {
-    let expected_token = std::env::var("FLUX_ADMIN_TOKEN")
-        .or_else(|_| std::env::var("FLUX_DEPLOY_TOKEN"))
-        .ok();
+/// Constant-time string comparison to prevent timing side-channel attacks on tokens.
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    if a_bytes.len() != b_bytes.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in a_bytes.iter().zip(b_bytes.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
-    let expected = match expected_token {
-        Some(t) if !t.trim().is_empty() => t,
-        _ => {
-            log::warn!("Admin write operation authorized without configured token (set FLUX_ADMIN_TOKEN for authenticated control plane)");
-            return true;
-        }
-    };
-
+fn check_token_match(
+    headers: &hyper::HeaderMap,
+    query_string: Option<&str>,
+    expected: &str,
+    header_names: &[&str],
+    query_keys: &[&str],
+) -> bool {
+    let expected_trimmed = expected.trim();
     if let Some(auth) = headers.get(hyper::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
         if let Some(token) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
-            if token.trim() == expected.trim() {
+            if constant_time_eq(token.trim(), expected_trimmed) {
                 return true;
             }
         }
     }
 
-    for header_name in ["x-flux-admin-token", "x-admin-token", "x-deploy-token"] {
-        if let Some(val) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
-            if val.trim() == expected.trim() {
+    for header_name in header_names {
+        if let Some(val) = headers.get(*header_name).and_then(|v| v.to_str().ok()) {
+            if constant_time_eq(val.trim(), expected_trimmed) {
                 return true;
             }
         }
@@ -108,7 +117,7 @@ pub fn is_admin_authorized(headers: &hyper::HeaderMap, query_string: Option<&str
     if let Some(query) = query_string {
         for param in query.split('&') {
             if let Some((k, v)) = param.split_once('=') {
-                if (k == "token" || k == "admin_token") && v.trim() == expected.trim() {
+                if query_keys.contains(&k) && constant_time_eq(v.trim(), expected_trimmed) {
                     return true;
                 }
             }
@@ -118,24 +127,127 @@ pub fn is_admin_authorized(headers: &hyper::HeaderMap, query_string: Option<&str
     false
 }
 
+pub fn is_admin_authorized(headers: &hyper::HeaderMap, query_string: Option<&str>) -> bool {
+    let expected_token = std::env::var("FLUX_ADMIN_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("FLUX_DEPLOY_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+
+    let expected = match expected_token {
+        Some(t) => t,
+        None => {
+            log::warn!("Admin operation authorized without configured token (set FLUX_ADMIN_TOKEN for authenticated control plane)");
+            return true;
+        }
+    };
+
+    check_token_match(
+        headers,
+        query_string,
+        &expected,
+        &["x-flux-admin-token", "x-admin-token", "x-deploy-token"],
+        &["token", "admin_token"],
+    )
+}
+
+pub fn is_deployer_authorized(headers: &hyper::HeaderMap, query_string: Option<&str>) -> bool {
+    let expected_token = std::env::var("SPECTRA_DEPLOY_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("FLUX_DEPLOY_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            std::env::var("FLUX_ADMIN_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+
+    let expected = match expected_token {
+        Some(t) => t,
+        None => {
+            log::warn!("Deployer write operation authorized without configured token (set SPECTRA_DEPLOY_TOKEN or FLUX_DEPLOY_TOKEN in production)");
+            return true;
+        }
+    };
+
+    check_token_match(
+        headers,
+        query_string,
+        &expected,
+        &["x-spectra-deploy-key", "x-deploy-token", "x-flux-admin-token", "x-admin-token"],
+        &["token", "deploy_token"],
+    )
+}
+
+/// Redact sensitive TOML values (API keys, passwords, tokens, DB credentials) before returning config over HTTP.
+pub fn redact_toml_secrets(raw: &str) -> String {
+    let sensitive_keys = ["password", "secret", "token", "api_key", "smtp_pass"];
+    raw.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+                return line.to_string();
+            }
+            if let Some((lhs, rhs)) = line.split_once('=') {
+                let key_lower = lhs.trim().to_ascii_lowercase();
+                if sensitive_keys.iter().any(|k| key_lower.contains(k)) {
+                    return format!("{} = \"[REDACTED]\"", lhs.trim_end());
+                }
+                // Redact credentials embedded in connection URLs (e.g. postgresql://user:pass@host)
+                if let Some(scheme_idx) = rhs.find("://") {
+                    let after_scheme = &rhs[scheme_idx + 3..];
+                    if let Some(at_idx) = after_scheme.find('@') {
+                        let creds = &after_scheme[..at_idx];
+                        if let Some(colon_idx) = creds.find(':') {
+                            let user = &creds[..colon_idx];
+                            let rest = &after_scheme[at_idx..];
+                            return format!("{}={}://{}:***[REDACTED]{}", lhs, &rhs[..scheme_idx], user, rest);
+                        }
+                    }
+                }
+            }
+            line.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn handle_config(config_summary: Option<&serde_json::Value>) -> Response<Full<bytes::Bytes>> {
-    handle_config_get(None, config_summary)
+    handle_config_get(None, None, None, config_summary)
 }
 
 pub fn handle_config_get(
+    headers: Option<&hyper::HeaderMap>,
+    query_string: Option<&str>,
     dynamic_state: Option<&Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
     config_summary: Option<&serde_json::Value>,
 ) -> Response<Full<bytes::Bytes>> {
+    if let Some(hdrs) = headers {
+        if !is_admin_authorized(hdrs, query_string) {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                r#"{"error":"UNAUTHORIZED","message":"Valid admin token required (FLUX_ADMIN_TOKEN)"}"#,
+            );
+        }
+    }
     if let Some(ds) = dynamic_state {
         let state = ds.load();
         let mut sanitized = state.config.to_sanitized_json(&state.config_path);
+        let redacted_raw = redact_toml_secrets(state.raw_config.as_str());
         if let Some(obj) = sanitized.as_object_mut() {
             obj.insert("backend".to_string(), serde_json::json!("disk"));
             obj.insert("descriptor".to_string(), serde_json::json!(format!("file://{}", state.config_path)));
             obj.insert("version".to_string(), serde_json::json!(state.version));
             obj.insert("updated_at_epoch_ms".to_string(), serde_json::json!(state.updated_at_epoch_ms));
             obj.insert("hash".to_string(), serde_json::json!(state.config_hash));
-            obj.insert("content".to_string(), serde_json::json!(state.raw_config.as_str()));
+            obj.insert("content".to_string(), serde_json::json!(redacted_raw));
             obj.insert("sourcePath".to_string(), serde_json::json!(state.config_path));
         }
         json_response(StatusCode::OK, sanitized.to_string())
@@ -525,8 +637,16 @@ pub fn handle_checkpoints(cmd_id: &str) -> Response<Full<bytes::Bytes>> {
 }
 
 pub fn handle_lockdown(
+    headers: &hyper::HeaderMap,
+    query_string: Option<&str>,
     deployer: Option<&Arc<crate::deployer::FluxcellDeployer>>,
 ) -> Response<Full<bytes::Bytes>> {
+    if !is_admin_authorized(headers, query_string) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":"UNAUTHORIZED","message":"Valid admin token required for emergency lockdown"}"#,
+        );
+    }
     if let Some(dep) = deployer {
         dep.guard().emergency_lockdown();
         let body = serde_json::json!({

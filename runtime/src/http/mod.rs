@@ -470,6 +470,8 @@ where
     }
     if (path == "/admin/api/v1/config" || path == "/admin/api/config") && method == "GET" {
         return Ok(handlers::admin::handle_config_get(
+            Some(req.headers()),
+            query_string.as_deref(),
             dynamic_state.as_ref(),
             config_summary.as_deref(),
         ));
@@ -505,7 +507,11 @@ where
         return Ok(handlers::admin::handle_checkpoints(cmd_id));
     }
     if path == "/admin/api/v1/security/lockdown" && method == "POST" {
-        return Ok(handlers::admin::handle_lockdown(deployer.as_ref()));
+        return Ok(handlers::admin::handle_lockdown(
+            req.headers(),
+            query_string.as_deref(),
+            deployer.as_ref(),
+        ));
     }
 
     // 2.1 Service Health Probes
@@ -539,10 +545,10 @@ where
         return Ok(handlers::deployer::handle_upload(deployer.as_ref(), req, query_string.as_deref()).await);
     }
     if path == "/_flux/deployer/activate" && method == "POST" {
-        return Ok(handlers::deployer::handle_activate(deployer.as_ref(), req).await);
+        return Ok(handlers::deployer::handle_activate(deployer.as_ref(), req, query_string.as_deref()).await);
     }
     if path.starts_with("/_flux/deployer/fluxcells") && method == "DELETE" {
-        return Ok(handlers::deployer::handle_remove(deployer.as_ref(), &path, query_string.as_deref()));
+        return Ok(handlers::deployer::handle_remove(deployer.as_ref(), req.headers(), &path, query_string.as_deref()));
     }
 
     // 4. Fluxcell Route Dispatch

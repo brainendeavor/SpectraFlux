@@ -494,13 +494,85 @@ impl EventProcessor {
             let payload_val: Option<serde_json::Value> = serde_json::from_slice(&msg.payload).ok();
             let payload_ref = payload_val.as_ref();
 
-            let email = payload_ref.and_then(|val| {
+            let tenant_override = payload_ref.and_then(|val| {
+                val.pointer("/request/gql/jsonBody/variables/tenant")
+                    .or_else(|| val.pointer("/variables/tenant"))
+                    .or_else(|| val.pointer("/tenant"))
+                    .or_else(|| val.pointer("/appName"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            });
+
+            let auth_policy = if let Some(ds) = &self.dynamic_state {
+                let s = ds.load();
+                s.config.auth.resolve_for_tenant(tenant_override.as_deref())
+            } else {
+                crate::config::AuthConfig::default().resolve_for_tenant(tenant_override.as_deref())
+            };
+
+            let email_opt = payload_ref.and_then(|val| {
                 val.pointer("/request/gql/jsonBody/variables/email")
                     .or_else(|| val.pointer("/variables/email"))
                     .or_else(|| val.pointer("/email"))
                     .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            }).unwrap_or_else(|| "user@example.com".to_string());
+                    .map(|s| s.trim().to_string())
+            });
+
+            let email = match email_opt {
+                Some(e) => {
+                    if let Err(reason) = auth_policy.validate_email(&e) {
+                        let step_duration_ms = step_start.elapsed().as_secs_f64() * 1000.0;
+                        steps.push(FluxcellStepSpan {
+                            fluxcell_name: "magic_link".to_string(),
+                            topic: msg.topic.clone(),
+                            function_name: "mint_magic_token".to_string(),
+                            start_time: step_start_iso,
+                            duration_ms: step_duration_ms,
+                            status: "rejected".to_string(),
+                            input_preview: Some(serde_json::json!({
+                                "email": e,
+                                "tenant": tenant_override,
+                            })),
+                            output_preview: Some(serde_json::json!({
+                                "status": "rejected",
+                                "reason": reason,
+                            })),
+                            error: Some(reason.to_string()),
+                            host_calls: Vec::new(),
+                        });
+                        self.telemetry.record_log(
+                            "WARN",
+                            &format!("Rejected magic link request for '{}': {}", e, reason),
+                            None,
+                        );
+                        return;
+                    }
+                    e
+                }
+                None => {
+                    let reason = "Missing required 'email' field in magic link request";
+                    let step_duration_ms = step_start.elapsed().as_secs_f64() * 1000.0;
+                    steps.push(FluxcellStepSpan {
+                        fluxcell_name: "magic_link".to_string(),
+                        topic: msg.topic.clone(),
+                        function_name: "mint_magic_token".to_string(),
+                        start_time: step_start_iso,
+                        duration_ms: step_duration_ms,
+                        status: "rejected".to_string(),
+                        input_preview: Some(serde_json::json!({
+                            "tenant": tenant_override,
+                        })),
+                        output_preview: Some(serde_json::json!({
+                            "status": "rejected",
+                            "reason": reason,
+                        })),
+                        error: Some(reason.to_string()),
+                        host_calls: Vec::new(),
+                    });
+                    self.telemetry.record_log("WARN", reason, None);
+                    return;
+                }
+            };
 
             let app_name_override = payload_ref.and_then(|val| {
                 val.pointer("/request/gql/jsonBody/variables/appName")
@@ -531,15 +603,21 @@ impl EventProcessor {
 
             let token = fluxcell_magic_link::mint_magic_token(&email);
             let code = fluxcell_magic_link::mint_magic_code();
+            let otp_ttl = auth_policy.magic_link_ttl_secs;
+            let stored_value = serde_json::json!({
+                "email": email,
+                "tenant": tenant_override,
+            })
+            .to_string();
 
             let kv_start = std::time::Instant::now();
             let kv_res_token = self
                 .storage
-                .set(&format!("magic_token:{}", token), &email, 900)
+                .set(&format!("magic_token:{}", token), &stored_value, otp_ttl)
                 .await;
             let kv_res_code = self
                 .storage
-                .set(&format!("magic_token:{}", code), &email, 900)
+                .set(&format!("magic_token:{}", code), &stored_value, otp_ttl)
                 .await;
             let kv_duration_us = kv_start.elapsed().as_micros() as u64;
 
@@ -553,7 +631,7 @@ impl EventProcessor {
                     } else {
                         "error".to_string()
                     },
-                    detail: Some(format!("ttl: 900s, email: {}", email)),
+                    detail: Some(format!("ttl: {}s, email: {}", otp_ttl, email)),
                 },
                 HostCallSpan {
                     call_type: "kv:set".to_string(),
@@ -564,18 +642,9 @@ impl EventProcessor {
                     } else {
                         "error".to_string()
                     },
-                    detail: Some(format!("ttl: 900s, otp_code: {}", code)),
+                    detail: Some(format!("ttl: {}s, otp_code: {}", otp_ttl, code)),
                 },
             ];
-
-            let tenant_override = payload_ref.and_then(|val| {
-                val.pointer("/request/gql/jsonBody/variables/tenant")
-                    .or_else(|| val.pointer("/variables/tenant"))
-                    .or_else(|| val.pointer("/tenant"))
-                    .or_else(|| val.pointer("/appName"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            });
 
             // Resolve dynamic mailer configuration (tenant override > dynamic chassis state > 12-factor defaults)
             let mailer_cfg = if let Some(ds) = &self.dynamic_state {
@@ -593,12 +662,22 @@ impl EventProcessor {
             };
 
             let verify_url = format!("{}/auth/verify?token={}", mailer_cfg.base_url, token);
-            let rendered = fluxcell_magic_link::render_email_templates_branded(
+            let mut rendered = fluxcell_magic_link::render_email_templates_branded(
                 &email,
                 &verify_url,
                 Some(&code),
                 Some(&branding),
             );
+            if otp_ttl != 900 {
+                let mins = (otp_ttl + 59) / 60;
+                let replacement = if mins == 1 {
+                    "1 minute".to_string()
+                } else {
+                    format!("{} minutes", mins)
+                };
+                rendered.html_body = rendered.html_body.replace("15 minutes", &replacement);
+                rendered.text_body = rendered.text_body.replace("15 minutes", &replacement);
+            }
             let mail_res = crate::mailer::send_transactional_email(
                 &mailer_cfg,
                 &email,

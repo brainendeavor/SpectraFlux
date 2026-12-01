@@ -251,3 +251,19 @@ base_url = "http://localhost:8081"
 # from_name = "My Tenant App"
 # app_name = "My Tenant"
 # base_url = "https://mytenant.com"
+
+# =============================================================================
+# Authentication Policy & Per-Tenant Overrides (Magic-Link OTP & Sessions)
+# =============================================================================
+# Controls single-use magic-link/OTP lifetimes, minted HS256 JWT & session cache
+# lifetimes, and optional email domain allowlists. Can be overridden globally via
+# FLUX__AUTH__MAGIC_LINK_TTL_SECS / FLUX__AUTH__SESSION_TTL_SECS or per tenant.
+# [auth]
+# magic_link_ttl_secs = 900    # 15 minutes (single-use link & 6-digit OTP)
+# session_ttl_secs = 86400     # 24 hours (JWT exp & internal-storage session cache)
+# allowed_domains = []         # Empty = any syntactically valid email domain
+#
+# [auth.tenants.my_tenant]
+# magic_link_ttl_secs = 600    # 10 minutes
+# session_ttl_secs = 604800    # 7 days
+# allowed_domains = ["mytenant.com"]

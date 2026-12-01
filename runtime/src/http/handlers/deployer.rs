@@ -50,6 +50,13 @@ where
     B::Data: Send,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
+    if !super::admin::is_deployer_authorized(req.headers(), query_string) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid deploy token required (SPECTRA_DEPLOY_TOKEN or FLUX_DEPLOY_TOKEN)"}"#,
+        );
+    }
+
     let dep = match deployer {
         Some(d) => d,
         None => {
@@ -168,12 +175,20 @@ where
 pub async fn handle_activate<B>(
     deployer: Option<&Arc<FluxcellDeployer>>,
     req: Request<B>,
+    query_string: Option<&str>,
 ) -> Response<Full<bytes::Bytes>>
 where
     B: hyper::body::Body + Send + 'static,
     B::Data: Send,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
+    if !super::admin::is_deployer_authorized(req.headers(), query_string) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid deploy token required (SPECTRA_DEPLOY_TOKEN or FLUX_DEPLOY_TOKEN)"}"#,
+        );
+    }
+
     let dep = match deployer {
         Some(d) => d,
         None => {
@@ -228,9 +243,17 @@ where
 
 pub fn handle_remove(
     deployer: Option<&Arc<FluxcellDeployer>>,
+    headers: &hyper::HeaderMap,
     path: &str,
     query_string: Option<&str>,
 ) -> Response<Full<bytes::Bytes>> {
+    if !super::admin::is_deployer_authorized(headers, query_string) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid deploy token required (SPECTRA_DEPLOY_TOKEN or FLUX_DEPLOY_TOKEN)"}"#,
+        );
+    }
+
     let dep = match deployer {
         Some(d) => d,
         None => {

@@ -963,7 +963,28 @@ impl WasmHost {
                         let clean_token = token.trim().replace(['-', ' '], "");
                         if let Some(storage) = &self.internal_storage {
                             let key = format!("magic_token:{}", clean_token);
-                            if let Ok(Some(email)) = storage.get_del(&key).await {
+                            if let Ok(Some(stored_raw)) = storage.get_del(&key).await {
+                                // Backward-compatible parse: JSON {"email":..., "tenant":...} or legacy plain email string
+                                let (email, tenant_opt) = if let Ok(v) = serde_json::from_str::<serde_json::Value>(&stored_raw) {
+                                    let em = v.get("email")
+                                        .and_then(|e| e.as_str())
+                                        .unwrap_or(&stored_raw)
+                                        .to_string();
+                                    let tn = v.get("tenant")
+                                        .and_then(|t| t.as_str())
+                                        .map(|s| s.to_string());
+                                    (em, tn)
+                                } else {
+                                    (stored_raw, None)
+                                };
+
+                                let auth_policy = if let Some(ref ds) = self.dynamic_state {
+                                    ds.load().config.auth.resolve_for_tenant(tenant_opt.as_deref())
+                                } else {
+                                    crate::config::AuthConfig::default().resolve_for_tenant(tenant_opt.as_deref())
+                                };
+                                let session_ttl = auth_policy.session_ttl_secs;
+
                                 static JWT_SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
                                 let jwt_secret = JWT_SECRET.get_or_init(|| {
                                     std::env::var("SPECTRA_JWT_SECRET")
@@ -974,19 +995,21 @@ impl WasmHost {
                                     &email,
                                     &email,
                                     &["viewer"],
-                                    None,
+                                    tenant_opt.as_deref(),
                                     jwt_secret.as_bytes(),
-                                    86400,
+                                    session_ttl,
                                 );
                                 // Preload Kevy storage cache for L2 lookups
-                                let _ = storage.set(&format!("auth:session:{}:roles", session_id), r#"["viewer"]"#, 86400).await;
-                                let _ = storage.set(&format!("auth:user:{}:roles", email), r#"["viewer"]"#, 86400).await;
+                                let _ = storage.set(&format!("auth:session:{}:roles", session_id), r#"["viewer"]"#, session_ttl).await;
+                                let _ = storage.set(&format!("auth:user:{}:roles", email), r#"["viewer"]"#, session_ttl).await;
 
                                 let resp = serde_json::json!({
                                     "status": "VERIFIED",
                                     "email": email,
+                                    "tenant": tenant_opt,
                                     "session_id": session_id,
                                     "roles": ["viewer"],
+                                    "expires_in": session_ttl,
                                     "token": token_jwt,
                                 });
                                 let resp_bytes = serde_json::to_vec(&resp).unwrap();
