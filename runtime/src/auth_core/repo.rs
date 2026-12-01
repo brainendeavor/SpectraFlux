@@ -316,3 +316,203 @@ pub async fn update_user_status(
         .await?;
     Ok(updated > 0)
 }
+
+#[cfg(feature = "postgres")]
+pub async fn upsert_user_roles(
+    pool: &deadpool_postgres::Pool,
+    app_id: &str,
+    user_id: &str,
+    roles: &[String],
+    permissions: &[String],
+) -> Result<()> {
+    let client = pool.get().await?;
+    let roles_json = serde_json::to_value(roles)?;
+    let perms_json = serde_json::to_value(permissions)?;
+    client
+        .execute(
+            "INSERT INTO auth_user_roles (user_id, app_id, roles, permissions, updated_at)
+             VALUES ($1, $2, $3, $4, NOW())
+             ON CONFLICT (user_id, app_id)
+             DO UPDATE SET roles = EXCLUDED.roles, permissions = EXCLUDED.permissions, updated_at = NOW()",
+            &[&user_id, &app_id, &roles_json, &perms_json],
+        )
+        .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct PasskeyRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub app_id: String,
+    pub credential_id: Vec<u8>,
+    pub public_key_cose: Vec<u8>,
+    pub sign_count: i64,
+    pub transports: Vec<String>,
+    pub aaguid: Option<String>,
+    pub device_name: Option<String>,
+    pub backup_eligible: bool,
+    pub backup_state: bool,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+#[cfg(feature = "postgres")]
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_passkey(
+    pool: &deadpool_postgres::Pool,
+    user_id: Uuid,
+    app_id: &str,
+    credential_id: &[u8],
+    public_key_cose: &[u8],
+    sign_count: u32,
+    transports: &[String],
+    aaguid: Option<&str>,
+    device_name: Option<&str>,
+    backup_eligible: bool,
+    backup_state: bool,
+) -> Result<Uuid> {
+    let client = pool.get().await?;
+    let id = Uuid::now_v7();
+    let sc = sign_count as i64;
+    let transports_json = serde_json::to_value(transports)?;
+    client
+        .execute(
+            "INSERT INTO auth_passkeys (id, user_id, app_id, credential_id, public_key_cose, sign_count, transports, aaguid, device_name, backup_eligible, backup_state)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            &[
+                &id,
+                &user_id,
+                &app_id,
+                &credential_id,
+                &public_key_cose,
+                &sc,
+                &transports_json,
+                &aaguid,
+                &device_name,
+                &backup_eligible,
+                &backup_state,
+            ],
+        )
+        .await?;
+    Ok(id)
+}
+
+#[cfg(feature = "postgres")]
+pub async fn find_passkey_by_credential_id(
+    pool: &deadpool_postgres::Pool,
+    app_id: &str,
+    credential_id: &[u8],
+) -> Result<Option<PasskeyRow>> {
+    let client = pool.get().await?;
+    let row_opt = client
+        .query_opt(
+            "SELECT id, user_id, app_id, credential_id, public_key_cose, sign_count, transports, aaguid, device_name, backup_eligible, backup_state, created_at, last_used_at
+             FROM auth_passkeys
+             WHERE app_id = $1 AND credential_id = $2",
+            &[&app_id, &credential_id],
+        )
+        .await?;
+
+    Ok(row_opt.map(|r| {
+        let t_val: serde_json::Value = r.get(6);
+        let transports = t_val
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        PasskeyRow {
+            id: r.get(0),
+            user_id: r.get(1),
+            app_id: r.get(2),
+            credential_id: r.get(3),
+            public_key_cose: r.get(4),
+            sign_count: r.get(5),
+            transports,
+            aaguid: r.get(7),
+            device_name: r.get(8),
+            backup_eligible: r.get(9),
+            backup_state: r.get(10),
+            created_at: r.get(11),
+            last_used_at: r.get(12),
+        }
+    }))
+}
+
+#[cfg(feature = "postgres")]
+pub async fn list_user_passkeys(
+    pool: &deadpool_postgres::Pool,
+    app_id: &str,
+    user_id: Uuid,
+) -> Result<Vec<PasskeyRow>> {
+    let client = pool.get().await?;
+    let rows = client
+        .query(
+            "SELECT id, user_id, app_id, credential_id, public_key_cose, sign_count, transports, aaguid, device_name, backup_eligible, backup_state, created_at, last_used_at
+             FROM auth_passkeys
+             WHERE app_id = $1 AND user_id = $2
+             ORDER BY created_at DESC",
+            &[&app_id, &user_id],
+        )
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let t_val: serde_json::Value = r.get(6);
+            let transports = t_val
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            PasskeyRow {
+                id: r.get(0),
+                user_id: r.get(1),
+                app_id: r.get(2),
+                credential_id: r.get(3),
+                public_key_cose: r.get(4),
+                sign_count: r.get(5),
+                transports,
+                aaguid: r.get(7),
+                device_name: r.get(8),
+                backup_eligible: r.get(9),
+                backup_state: r.get(10),
+                created_at: r.get(11),
+                last_used_at: r.get(12),
+            }
+        })
+        .collect())
+}
+
+#[cfg(feature = "postgres")]
+pub async fn update_passkey_usage(
+    pool: &deadpool_postgres::Pool,
+    passkey_id: Uuid,
+    new_sign_count: u32,
+    backup_state: bool,
+) -> Result<()> {
+    let client = pool.get().await?;
+    let sc = new_sign_count as i64;
+    client
+        .execute(
+            "UPDATE auth_passkeys SET sign_count = $2, backup_state = $3, last_used_at = NOW() WHERE id = $1",
+            &[&passkey_id, &sc, &backup_state],
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+pub async fn delete_user_passkey(
+    pool: &deadpool_postgres::Pool,
+    app_id: &str,
+    user_id: Uuid,
+    passkey_id: Uuid,
+) -> Result<bool> {
+    let client = pool.get().await?;
+    let deleted = client
+        .execute(
+            "DELETE FROM auth_passkeys WHERE id = $1 AND app_id = $2 AND user_id = $3",
+            &[&passkey_id, &app_id, &user_id],
+        )
+        .await?;
+    Ok(deleted > 0)
+}

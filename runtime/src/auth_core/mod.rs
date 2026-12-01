@@ -10,6 +10,7 @@
 
 pub mod jwt;
 pub mod otp;
+pub mod passkeys;
 pub mod password;
 pub mod ratelimit;
 pub mod repo;

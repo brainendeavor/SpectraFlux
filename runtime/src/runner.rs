@@ -136,6 +136,8 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
         }
     }
 
+    let db_registry = Arc::new(db_registry);
+
     // 4. Initialize WASM Host
     log::info!("Initializing Wasmtime Host Engine with epoch interruption...");
     let wasm_host = Arc::new(
@@ -143,7 +145,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
             5,
             Some(internal_storage.clone()),
             Some(fluxcell_storage.clone()),
-            Some(Arc::new(db_registry)),
+            Some(db_registry.clone()),
         )
         .context("Failed to initialize WASM host engine")?
         .with_dynamic_state(Some(dynamic_state.clone())),
@@ -237,6 +239,29 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                     &format!("✨ Fluxcell '{}' is ALIVE: mounted at '{}' with {} built-in route(s)", name, cell_cfg.mount_path, builtin_routes.len()),
                     None,
                 );
+            }
+        }
+
+        // Apply fluxcell-owned migrations ONLY when this fluxcell is enabled & granted `migrations` capability
+        #[cfg(feature = "postgres")]
+        if config.database.auto_migrate && cell_cfg.effective_capabilities().contains("migrations") {
+            if let Some(pool) = db_registry.default_pg_pool() {
+                let guest_migs = wasm_host.get_fluxcell_migrations(name).unwrap_or_default();
+                let migs = if !guest_migs.is_empty() && config.deployer.allow_guest_migrations {
+                    guest_migs
+                } else if name == "authn" {
+                    fluxcell_authn::authn_migrations()
+                        .into_iter()
+                        .map(|m| crate::db::migrations::MigrationSpec::new(m.version, m.name, m.raw_sql))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if !migs.is_empty() {
+                    if let Err(e) = crate::db::migrations::apply_migrations(&pool, Some(name), &migs).await {
+                        log::warn!("Failed to apply migrations for fluxcell '{}': {:#}", name, e);
+                    }
+                }
             }
         }
     }

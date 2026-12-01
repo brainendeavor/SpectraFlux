@@ -46,6 +46,7 @@ ring = "0.17"
 argon2 = "0.5"
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 rand = "0.8"
+ciborium = "0.2"
 
 # Outbound HTTP & Connection Pooling (Webhooks, Email APIs, Telemetry)
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -81,6 +82,7 @@ kevy-embedded = { version = "6.3.0", optional = true, default-features = false, 
 ] }
 
 # Out-of-the-Box Fluxcells
+fluxcell-authn = { path = "../fluxcells/rust/authn" }
 fluxcell-magic-link = { path = "../fluxcells/rust/magic-link" }
 fluxcell-webhook = { path = "../fluxcells/rust/webhook" }
 

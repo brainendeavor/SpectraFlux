@@ -1,4 +1,4 @@
-use super::{html_response, json_response, svg_response};
+use super::{error_response, html_response, json_response, svg_response};
 use crate::http::{FluxRouter, ADMIN_HTML, FAVICON_SVG};
 use crate::telemetry::{DomainTraceStorage, TelemetryClient};
 use http_body_util::{BodyExt, Full};
@@ -710,5 +710,123 @@ pub async fn handle_service_health_single(
                 serde_json::json!({ "error": "No service registry configured on this chassis" }).to_string(),
             )
         }
+    }
+}
+
+/// `GET /_flux/admin/authn/apps/:app/users/:user_id/roles`
+pub async fn handle_authn_user_roles_get(
+    app_id: &str,
+    user_id: &str,
+    wasm_host: Option<&Arc<crate::wasm::WasmHost>>,
+    dynamic_state: Option<&Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
+) -> Response<Full<bytes::Bytes>> {
+    let auth_cfg = dynamic_state
+        .map(|ds| ds.load().config.auth.clone())
+        .unwrap_or_default();
+    let app_opt = if app_id.is_empty() || app_id == "default" { None } else { Some(app_id) };
+    let policy = auth_cfg.resolve_for_app(app_opt);
+
+    #[cfg(feature = "postgres")]
+    {
+        let Some(pool) = wasm_host.and_then(|h| h.default_pg_pool()) else {
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE", "PostgreSQL pool not configured");
+        };
+        match crate::auth_core::repo::load_user_roles(&pool, &policy.app_id, user_id, &policy.default_roles).await {
+            Ok(rp) => json_response(
+                StatusCode::OK,
+                serde_json::json!({
+                    "app_id": policy.app_id,
+                    "user_id": user_id,
+                    "roles": rp.roles,
+                    "permissions": rp.permissions,
+                    "allowed_roles": policy.allowed_roles,
+                })
+                .to_string(),
+            ),
+            Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e.to_string()),
+        }
+    }
+    #[cfg(not(feature = "postgres"))]
+    {
+        let _ = (user_id, wasm_host, policy);
+        error_response(StatusCode::SERVICE_UNAVAILABLE, "POSTGRES_REQUIRED", "PostgreSQL feature required")
+    }
+}
+
+/// `PUT /_flux/admin/authn/apps/:app/users/:user_id/roles`
+pub async fn handle_authn_user_roles_put<B>(
+    req: Request<B>,
+    app_id: &str,
+    user_id: &str,
+    wasm_host: Option<&Arc<crate::wasm::WasmHost>>,
+    dynamic_state: Option<&Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
+) -> Response<Full<bytes::Bytes>>
+where
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    let body_bytes = match req.collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, "INVALID_BODY", &e.to_string()),
+    };
+    let val: serde_json::Value = match serde_json::from_slice(&body_bytes) {
+        Ok(v) => v,
+        Err(e) => return error_response(StatusCode::BAD_REQUEST, "INVALID_JSON", &e.to_string()),
+    };
+
+    let roles: Vec<String> = val
+        .get("roles")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|s| s.as_str().map(|x| x.trim().to_string())).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let permissions: Vec<String> = val
+        .get("permissions")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|s| s.as_str().map(|x| x.trim().to_string())).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+
+    let auth_cfg = dynamic_state
+        .map(|ds| ds.load().config.auth.clone())
+        .unwrap_or_default();
+    let app_opt = if app_id.is_empty() || app_id == "default" { None } else { Some(app_id) };
+    let policy = auth_cfg.resolve_for_app(app_opt);
+
+    if !policy.allowed_roles.is_empty() {
+        for r in &roles {
+            if !policy.allowed_roles.iter().any(|allowed| allowed == r) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_ROLE",
+                    &format!("Role '{}' is not in allowed_roles for app '{}'", r, policy.app_id),
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    {
+        let Some(pool) = wasm_host.and_then(|h| h.default_pg_pool()) else {
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE", "PostgreSQL pool not configured");
+        };
+        match crate::auth_core::repo::upsert_user_roles(&pool, &policy.app_id, user_id, &roles, &permissions).await {
+            Ok(()) => json_response(
+                StatusCode::OK,
+                serde_json::json!({
+                    "status": "UPDATED",
+                    "app_id": policy.app_id,
+                    "user_id": user_id,
+                    "roles": roles,
+                    "permissions": permissions,
+                })
+                .to_string(),
+            ),
+            Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e.to_string()),
+        }
+    }
+    #[cfg(not(feature = "postgres"))]
+    {
+        let _ = (user_id, wasm_host, roles, permissions);
+        error_response(StatusCode::SERVICE_UNAVAILABLE, "POSTGRES_REQUIRED", "PostgreSQL feature required")
     }
 }

@@ -450,7 +450,7 @@ impl KeyManager {
 
         match alg {
             SigningAlgorithm::Hs256 => {
-                let secret = resolve_hs256_secret(signing_cfg);
+                let secret = resolve_hs256_secret(app_id, signing_cfg)?;
                 let header = serde_json::json!({ "alg": "HS256", "typ": "JWT" });
                 let header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header)?);
                 let signing_input = format!("{}.{}", header_b64, payload_b64);
@@ -514,7 +514,7 @@ impl KeyManager {
 
         match alg_str {
             "HS256" => {
-                let secret = resolve_hs256_secret(signing_cfg);
+                let secret = resolve_hs256_secret(app_id, signing_cfg)?;
                 let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
                 hmac::verify(&key, signing_input.as_bytes(), &sig_bytes)
                     .map_err(|_| anyhow!("HS256 signature verification failed"))?;
@@ -568,18 +568,52 @@ impl KeyManager {
     }
 }
 
-pub fn resolve_hs256_secret(signing_cfg: &AuthSigningConfig) -> String {
+/// Resolves the HS256 signing secret for an app with strict isolation & prod fail-fast:
+/// 1. Explicit `signing_cfg.hs256_secret_env`
+/// 2. Per-app convention `SPECTRA_JWT_SECRET_<SANITIZED_UPPER_APP_ID>` (e.g. `SPECTRA_JWT_SECRET_ACME`)
+/// 3. Global `SPECTRA_JWT_SECRET`
+/// 4. Production fail-fast (returns `Err`); local dev falls back to dev secret.
+pub fn resolve_hs256_secret(app_id: &str, signing_cfg: &AuthSigningConfig) -> Result<String> {
     if let Some(ref env_name) = signing_cfg.hs256_secret_env {
         if let Ok(val) = std::env::var(env_name) {
             if !val.trim().is_empty() {
-                return val;
+                return Ok(val);
             }
         }
     }
-    std::env::var("SPECTRA_JWT_SECRET")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "spectra_secret_key_default".to_string())
+
+    let clean_app: String = app_id
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .collect();
+    if !clean_app.is_empty() {
+        let per_app_env = format!("SPECTRA_JWT_SECRET_{}", clean_app);
+        if let Ok(val) = std::env::var(&per_app_env) {
+            if !val.trim().is_empty() {
+                return Ok(val);
+            }
+        }
+    }
+
+    if let Ok(val) = std::env::var("SPECTRA_JWT_SECRET") {
+        if !val.trim().is_empty() {
+            return Ok(val);
+        }
+    }
+
+    let is_prod = std::env::var("RAILWAY_ENVIRONMENT").is_ok()
+        || std::env::var("NODE_ENV").as_deref() == Ok("production")
+        || std::env::var("ENVIRONMENT").as_deref() == Ok("production");
+    if is_prod {
+        return Err(anyhow!(
+            "HS256 signing secret not configured for app '{}' in production (set SPECTRA_JWT_SECRET_{} or SPECTRA_JWT_SECRET, or use RS256/EdDSA)",
+            if app_id.is_empty() { "default" } else { app_id },
+            if clean_app.is_empty() { "DEFAULT" } else { &clean_app }
+        ));
+    }
+
+    Ok("spectra_secret_key_default".to_string())
 }
 
 #[cfg(feature = "postgres")]
@@ -777,5 +811,17 @@ mod tests {
             .await;
         let keys = jwks["keys"].as_array().expect("jwks keys array");
         assert!(keys.len() >= 2, "expected RSA and Ed25519 keys in JWKS");
+    }
+
+    #[test]
+    fn test_per_app_hs256_secret_resolution() {
+        let cfg = AuthSigningConfig {
+            alg: "HS256".to_string(),
+            hs256_secret_env: Some("CUSTOM_APP_TEST_SECRET_XYZ".to_string()),
+            ..Default::default()
+        };
+        // Explicit hs256_secret_env falls back gracefully in dev when unset
+        let sec = resolve_hs256_secret("my-app", &cfg).expect("dev fallback");
+        assert!(!sec.is_empty());
     }
 }

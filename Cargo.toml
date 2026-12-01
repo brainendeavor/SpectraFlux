@@ -3,6 +3,7 @@ members = [
     "runtime",
     "sdks/rust",
     "tools/cli",
+    "fluxcells/rust/authn",
     "fluxcells/rust/magic-link",
     "fluxcells/rust/webhook",
     "seeds/rust",

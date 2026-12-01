@@ -534,6 +534,37 @@ where
         return Ok(handlers::admin::handle_service_health_single(registry.as_deref(), svc_name).await);
     }
 
+    // 2.2 AuthN Admin Role Management (`/_flux/admin/authn/apps/:app/users/:id/roles` & `/admin/api/v1/authn/apps/:app/users/:id/roles`)
+    if let Some(rest) = path
+        .strip_prefix("/_flux/admin/authn/apps/")
+        .or_else(|| path.strip_prefix("/admin/api/v1/authn/apps/"))
+    {
+        let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
+        if parts.len() == 4 && parts[1] == "users" && parts[3] == "roles" {
+            let app_id = parts[0];
+            let user_id = parts[2];
+            let host_ref = deployer.as_ref().map(|d| d.wasm_host());
+            if method == "GET" {
+                return Ok(handlers::admin::handle_authn_user_roles_get(
+                    app_id,
+                    user_id,
+                    host_ref,
+                    dynamic_state.as_ref(),
+                )
+                .await);
+            } else if method == "PUT" {
+                return Ok(handlers::admin::handle_authn_user_roles_put(
+                    req,
+                    app_id,
+                    user_id,
+                    host_ref,
+                    dynamic_state.as_ref(),
+                )
+                .await);
+            }
+        }
+    }
+
     // 3. Deployer Subsystem
     if path == "/_flux/deployer/status" && method == "GET" {
         return Ok(handlers::deployer::handle_status(deployer.as_ref()));

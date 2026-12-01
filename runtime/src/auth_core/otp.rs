@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 use crate::auth_core::{generate_opaque_token, normalize_email, sha256_hex};
-use crate::mailer::{send_transactional_email, MailerConfig};
 use crate::storage::FluxStorage;
 
 const MAX_CODE_ATTEMPTS: u32 = 5;
@@ -211,77 +210,6 @@ pub async fn redeem_otp_code(
     }
 
     Ok(Some(rec))
-}
-
-/// Renders and sends a branded transactional email for the given OTP purpose.
-pub async fn send_otp_email(
-    mailer_cfg: &MailerConfig,
-    email: &str,
-    purpose: OtpPurpose,
-    otp: &IssuedOtp,
-    mount_path: &str,
-) -> std::result::Result<(), String> {
-    let base = mailer_cfg.base_url.trim_end_matches('/');
-    let mount = mount_path.trim_end_matches('/');
-    let action_url = match purpose {
-        OtpPurpose::VerifyEmail => format!("{}{}/verify-email?token={}", base, mount, otp.token),
-        OtpPurpose::PasswordReset => format!("{}{}/password/reset?token={}", base, mount, otp.token),
-        OtpPurpose::MagicLogin => format!("{}{}/magic-link/verify?token={}", base, mount, otp.token),
-    };
-
-    let (title, action_label, intro) = match purpose {
-        OtpPurpose::VerifyEmail => (
-            "Verify Your Email",
-            "Verify Email Address",
-            "Please verify your email address to activate your account.",
-        ),
-        OtpPurpose::PasswordReset => (
-            "Reset Your Password",
-            "Reset Password",
-            "We received a request to set or reset the password for your account.",
-        ),
-        OtpPurpose::MagicLogin => (
-            "Sign In Link",
-            "Sign In Directly",
-            "Use the verification code or link below to sign in.",
-        ),
-    };
-
-    let mins = (otp.ttl_secs / 60).max(1);
-    let safe_app = fluxcell_magic_link::escape_html(&mailer_cfg.app_name);
-    let safe_email = fluxcell_magic_link::escape_html(email);
-    let safe_url = fluxcell_magic_link::sanitize_url(&action_url);
-    let accent = mailer_cfg.accent_color.as_deref().unwrap_or("#38bdf8");
-
-    let subject = format!("{} - {} ({})", mailer_cfg.app_name, title, otp.code);
-    let html_body = format!(
-        r#"<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><title>{safe_app} - {title}</title></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 24px; background: #0f172a; color: #f8fafc;">
-  <div style="max-width: 480px; margin: 0 auto; background: #1e293b; padding: 32px; border-radius: 12px; border: 1px solid #334155;">
-    <h2 style="margin-top: 0; color: {accent}; text-align: center; font-size: 20px; font-weight: 700;">{safe_app} — {title}</h2>
-    <p style="text-align: center; color: #cbd5e1; font-size: 14px;">{intro}<br/>Account: <strong>{safe_email}</strong></p>
-    <div style="margin: 24px 0; text-align: center; background: #0f172a; padding: 20px; border-radius: 8px; border: 1px solid #334155;">
-      <div style="font-size: 11px; font-family: monospace; text-transform: uppercase; letter-spacing: 1.5px; color: #94a3b8; margin-bottom: 8px;">Verification Code</div>
-      <div style="font-family: monospace; font-size: 32px; font-weight: 700; letter-spacing: 6px; color: {accent};">{code}</div>
-    </div>
-    <div style="margin: 24px 0; text-align: center;">
-      <a href="{safe_url}" style="background: {accent}; color: #0f172a; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">{action_label}</a>
-    </div>
-    <p style="color: #94a3b8; font-size: 13px; text-align: center;">Valid for {mins} minutes and single-use only.</p>
-  </div>
-</body>
-</html>"#,
-        code = otp.code
-    );
-
-    let text_body = format!(
-        "{} - {}\n\n{}\nAccount: {}\n\nVerification Code: {}\nOr open: {}\n\nValid for {} minutes (single-use).",
-        mailer_cfg.app_name, title, intro, email, otp.code, action_url, mins
-    );
-
-    send_transactional_email(mailer_cfg, email, &subject, &html_body, &text_body).await
 }
 
 #[cfg(test)]
