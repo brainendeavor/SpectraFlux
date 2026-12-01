@@ -51,6 +51,21 @@ pub const EMBEDDED_MIGRATIONS: &[Migration] = &[
         "create_auth_user_roles",
         include_str!("../../../db/migrations/20260919000001_create_auth_user_roles.sql"),
     ),
+    Migration::new(
+        "20261201000001",
+        "rename_auth_user_roles_tenant_to_app",
+        include_str!("../../../db/migrations/20261201000001_rename_auth_user_roles_tenant_to_app.sql"),
+    ),
+    Migration::new(
+        "20261201000002",
+        "create_auth_users",
+        include_str!("../../../db/migrations/20261201000002_create_auth_users.sql"),
+    ),
+    Migration::new(
+        "20261201000003",
+        "create_auth_signing_keys",
+        include_str!("../../../db/migrations/20261201000003_create_auth_signing_keys.sql"),
+    ),
 ];
 
 /// Idempotently applies all pending embedded migrations against PostgreSQL using the dbmate protocol.
@@ -175,8 +190,8 @@ mod tests {
             let up = m.up_sql();
             assert!(!up.is_empty(), "Migration {} up_sql must not be empty", m.version);
             assert!(
-                up.contains("CREATE TABLE"),
-                "Migration {} up_sql should contain CREATE TABLE",
+                up.contains("CREATE TABLE") || up.contains("ALTER TABLE"),
+                "Migration {} up_sql should contain CREATE TABLE or ALTER TABLE",
                 m.version
             );
         }

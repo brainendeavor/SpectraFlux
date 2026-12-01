@@ -1,0 +1,318 @@
+//! PostgreSQL Identity & RBAC Repository (`auth_users` & `auth_user_roles`)
+//!
+//! Strict UUIDv7 `user_id` keying with zero hardcoded roles.
+
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::auth_core::normalize_email;
+
+#[derive(Debug, Clone)]
+pub struct AuthUser {
+    pub id: Uuid,
+    pub app_id: String,
+    pub email: String,
+    pub email_normalized: String,
+    pub password_hash: Option<String>,
+    pub email_verified_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub failed_login_count: i32,
+    pub locked_until: Option<DateTime<Utc>>,
+    pub metadata: serde_json::Value,
+}
+
+impl AuthUser {
+    pub fn is_locked(&self) -> bool {
+        self.locked_until
+            .map(|until| until > Utc::now())
+            .unwrap_or(false)
+    }
+
+    pub fn is_verified(&self) -> bool {
+        self.email_verified_at.is_some()
+    }
+
+    pub fn org_id(&self) -> Option<String> {
+        self.metadata
+            .get("org_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UserRolesPermissions {
+    pub roles: Vec<String>,
+    pub permissions: Vec<String>,
+}
+
+#[cfg(feature = "postgres")]
+pub async fn find_user_by_email(
+    pool: &deadpool_postgres::Pool,
+    app_id: &str,
+    email: &str,
+) -> Result<Option<AuthUser>> {
+    let client = pool.get().await?;
+    let email_norm = normalize_email(email);
+    let row_opt = client
+        .query_opt(
+            "SELECT id, app_id, email, email_normalized, password_hash, email_verified_at, status, failed_login_count, locked_until, metadata
+             FROM auth_users
+             WHERE app_id = $1 AND email_normalized = $2",
+            &[&app_id, &email_norm],
+        )
+        .await?;
+
+    Ok(row_opt.map(|r| AuthUser {
+        id: r.get(0),
+        app_id: r.get(1),
+        email: r.get(2),
+        email_normalized: r.get(3),
+        password_hash: r.get(4),
+        email_verified_at: r.get(5),
+        status: r.get(6),
+        failed_login_count: r.get(7),
+        locked_until: r.get(8),
+        metadata: r.get(9),
+    }))
+}
+
+#[cfg(feature = "postgres")]
+pub async fn find_user_by_id(
+    pool: &deadpool_postgres::Pool,
+    app_id: &str,
+    user_id: Uuid,
+) -> Result<Option<AuthUser>> {
+    let client = pool.get().await?;
+    let row_opt = client
+        .query_opt(
+            "SELECT id, app_id, email, email_normalized, password_hash, email_verified_at, status, failed_login_count, locked_until, metadata
+             FROM auth_users
+             WHERE app_id = $1 AND id = $2",
+            &[&app_id, &user_id],
+        )
+        .await?;
+
+    Ok(row_opt.map(|r| AuthUser {
+        id: r.get(0),
+        app_id: r.get(1),
+        email: r.get(2),
+        email_normalized: r.get(3),
+        password_hash: r.get(4),
+        email_verified_at: r.get(5),
+        status: r.get(6),
+        failed_login_count: r.get(7),
+        locked_until: r.get(8),
+        metadata: r.get(9),
+    }))
+}
+
+#[cfg(feature = "postgres")]
+pub async fn create_user(
+    pool: &deadpool_postgres::Pool,
+    app_id: &str,
+    email: &str,
+    password_hash: Option<&str>,
+    status: &str,
+    verified: bool,
+    default_roles: &[String],
+    default_permissions: &[String],
+) -> Result<AuthUser> {
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+
+    let id = Uuid::now_v7();
+    let trimmed_email = email.trim();
+    let email_norm = normalize_email(trimmed_email);
+    let verified_at: Option<DateTime<Utc>> = if verified { Some(Utc::now()) } else { None };
+    let empty_meta = serde_json::json!({});
+
+    tx.execute(
+        "INSERT INTO auth_users (id, app_id, email, email_normalized, password_hash, email_verified_at, status, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        &[
+            &id,
+            &app_id,
+            &trimmed_email,
+            &email_norm,
+            &password_hash,
+            &verified_at,
+            &status,
+            &empty_meta,
+        ],
+    )
+    .await?;
+
+    if !default_roles.is_empty() || !default_permissions.is_empty() {
+        let roles_json = serde_json::to_value(default_roles)?;
+        let perms_json = serde_json::to_value(default_permissions)?;
+        let user_id_str = id.to_string();
+        tx.execute(
+            "INSERT INTO auth_user_roles (user_id, app_id, roles, permissions)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (user_id, app_id) DO UPDATE SET roles = EXCLUDED.roles, permissions = EXCLUDED.permissions, updated_at = NOW()",
+            &[&user_id_str, &app_id, &roles_json, &perms_json],
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    Ok(AuthUser {
+        id,
+        app_id: app_id.to_string(),
+        email: trimmed_email.to_string(),
+        email_normalized: email_norm,
+        password_hash: password_hash.map(|s| s.to_string()),
+        email_verified_at: verified_at,
+        status: status.to_string(),
+        failed_login_count: 0,
+        locked_until: None,
+        metadata: empty_meta,
+    })
+}
+
+/// Queries `auth_user_roles` strictly by `(user_id, app_id)`.
+/// If no row exists, returns the app's configured `default_roles` (no hardcoded roles!).
+#[cfg(feature = "postgres")]
+pub async fn load_user_roles(
+    pool: &deadpool_postgres::Pool,
+    app_id: &str,
+    user_id: &str,
+    default_roles: &[String],
+) -> Result<UserRolesPermissions> {
+    let client = pool.get().await?;
+    let row_opt = client
+        .query_opt(
+            "SELECT roles, permissions FROM auth_user_roles WHERE user_id = $1 AND app_id = $2",
+            &[&user_id, &app_id],
+        )
+        .await?;
+
+    match row_opt {
+        Some(row) => {
+            let roles_val: serde_json::Value = row.get(0);
+            let perms_val: serde_json::Value = row.get(1);
+            let roles = roles_val
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let permissions = perms_val
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(UserRolesPermissions { roles, permissions })
+        }
+        None => Ok(UserRolesPermissions {
+            roles: default_roles.to_vec(),
+            permissions: Vec::new(),
+        }),
+    }
+}
+
+#[cfg(feature = "postgres")]
+pub async fn record_failed_login(
+    pool: &deadpool_postgres::Pool,
+    user_id: Uuid,
+    max_failed_logins: u32,
+    lockout_duration_secs: u64,
+) -> Result<()> {
+    let client = pool.get().await?;
+    let max_i32 = max_failed_logins as i32;
+    let lock_secs = lockout_duration_secs as i64;
+    client
+        .execute(
+            "UPDATE auth_users
+             SET failed_login_count = failed_login_count + 1,
+                 locked_until = CASE
+                     WHEN failed_login_count + 1 >= $2 THEN NOW() + ($3 * INTERVAL '1 second')
+                     ELSE locked_until
+                 END,
+                 updated_at = NOW()
+             WHERE id = $1",
+            &[&user_id, &max_i32, &lock_secs],
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+pub async fn reset_failed_logins(pool: &deadpool_postgres::Pool, user_id: Uuid) -> Result<()> {
+    let client = pool.get().await?;
+    client
+        .execute(
+            "UPDATE auth_users SET failed_login_count = 0, locked_until = NULL, updated_at = NOW() WHERE id = $1",
+            &[&user_id],
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+pub async fn mark_email_verified(pool: &deadpool_postgres::Pool, user_id: Uuid) -> Result<()> {
+    let client = pool.get().await?;
+    client
+        .execute(
+            "UPDATE auth_users
+             SET email_verified_at = COALESCE(email_verified_at, NOW()),
+                 status = CASE WHEN status = 'invited' THEN 'active' ELSE status END,
+                 updated_at = NOW()
+             WHERE id = $1",
+            &[&user_id],
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+pub async fn update_password(
+    pool: &deadpool_postgres::Pool,
+    user_id: Uuid,
+    new_password_hash: &str,
+) -> Result<()> {
+    let client = pool.get().await?;
+    client
+        .execute(
+            "UPDATE auth_users
+             SET password_hash = $2,
+                 email_verified_at = COALESCE(email_verified_at, NOW()),
+                 status = CASE WHEN status = 'invited' THEN 'active' ELSE status END,
+                 failed_login_count = 0,
+                 locked_until = NULL,
+                 password_changed_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1",
+            &[&user_id, &new_password_hash],
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+pub async fn update_user_status(
+    pool: &deadpool_postgres::Pool,
+    app_id: &str,
+    user_id: Uuid,
+    status: &str,
+) -> Result<bool> {
+    if !matches!(status, "active" | "invited" | "disabled") {
+        return Err(anyhow!("Invalid user status '{}'", status));
+    }
+    let client = pool.get().await?;
+    let updated = client
+        .execute(
+            "UPDATE auth_users SET status = $3, updated_at = NOW() WHERE id = $1 AND app_id = $2",
+            &[&user_id, &app_id, &status],
+        )
+        .await?;
+    Ok(updated > 0)
+}

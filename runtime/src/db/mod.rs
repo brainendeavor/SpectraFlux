@@ -13,6 +13,8 @@ pub use traits::{FluxDb, FluxTx};
 pub struct DatabaseRegistry {
     databases: HashMap<String, Arc<dyn FluxDb>>,
     default_db: Option<String>,
+    #[cfg(feature = "postgres")]
+    default_pg_pool: Option<Arc<deadpool_postgres::Pool>>,
 }
 
 impl DatabaseRegistry {
@@ -20,6 +22,8 @@ impl DatabaseRegistry {
         Self {
             databases: HashMap::new(),
             default_db: None,
+            #[cfg(feature = "postgres")]
+            default_pg_pool: None,
         }
     }
 
@@ -28,6 +32,18 @@ impl DatabaseRegistry {
         if is_default || self.default_db.is_none() || name == "default" {
             self.default_db = Some(name.to_string());
         }
+    }
+
+    #[cfg(feature = "postgres")]
+    pub fn register_pg_pool(&mut self, pool: Arc<deadpool_postgres::Pool>, is_default: bool) {
+        if is_default || self.default_pg_pool.is_none() {
+            self.default_pg_pool = Some(pool);
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    pub fn default_pg_pool(&self) -> Option<Arc<deadpool_postgres::Pool>> {
+        self.default_pg_pool.clone()
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn FluxDb>> {
@@ -61,6 +77,13 @@ impl Default for DatabaseRegistry {
 #[cfg(feature = "postgres")]
 pub struct PostgresDb {
     pool: Arc<deadpool_postgres::Pool>,
+}
+
+#[cfg(feature = "postgres")]
+impl PostgresDb {
+    pub fn pool(&self) -> Arc<deadpool_postgres::Pool> {
+        self.pool.clone()
+    }
 }
 
 #[cfg(feature = "postgres")]
