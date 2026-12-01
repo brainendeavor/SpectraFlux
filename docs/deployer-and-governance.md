@@ -65,16 +65,18 @@ When fetching remote `.wasm` artifacts, SpectraFlux enforces multi-layer Server-
 
 ---
 
-## 4. Deployment Authentication Hierarchy
+## 4. Two-Layer Deployment Authentication Hierarchy
 
-All deployment mutations and API endpoints require authorization verified via constant-time token comparison:
+Deployment operations are protected across two layers using constant-time token comparison:
 
-1. **Environment Variable (Top Precedence):**
-   `SPECTRA_DEPLOY_TOKEN` (or `FLUX_DEPLOY_TOKEN`).
-2. **Configuration File:**
-   `[admin]` with `deploy_token = "..."` or `[security]` token.
-3. **Fail-Safe Default:**
-   If no token is configured, all deployment requests are **unconditionally rejected with HTTP 401 `DEPLOY_UNAUTHORIZED`**.
+1. **Edge Gateway Layer (SpectraGQL `DeployAuthInterceptor`):**
+   * Guards `deployFluxcell`, `activateFluxcell`, and `removeFluxcell` mutations before they reach the broker.
+   * Precedence: `SPECTRA_DEPLOY_TOKEN` → `SPECTRAGQL_DEPLOY_TOKEN` → `[interceptors.<name>].token` → `[admin].deploy_token`.
+   * **Fail-closed:** Rejects unconditionally with `HTTP 401 DEPLOY_UNAUTHORIZED` if no token is configured.
+2. **Chassis Direct HTTP Layer (SpectraFlux `/_flux/deployer/*`):**
+   * Direct write endpoints (`POST /_flux/deployer/upload`, `POST /_flux/deployer/activate`, `DELETE /_flux/deployer/fluxcells/*`) verify constant-time tokens against `SPECTRA_DEPLOY_TOKEN` → `FLUX_DEPLOY_TOKEN` → `FLUX_ADMIN_TOKEN`.
+   * Accepted headers: `Authorization: Bearer <token>`, `x-spectra-deploy-key`, `x-deploy-token`, `x-flux-admin-token`, or `x-admin-token` (mismatch returns `HTTP 401 DEPLOY_UNAUTHORIZED`).
+   * **Production Invariant:** Always set `SPECTRA_DEPLOY_TOKEN` (or `FLUX_DEPLOY_TOKEN`) **and** keep SpectraFlux's port network-isolated behind SpectraGQL (with `dev_upload_enabled = false` in production).
 
 ---
 

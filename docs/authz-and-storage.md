@@ -116,19 +116,24 @@ SpectraFlux manages database schemas using standard `dbmate`-compatible SQL migr
 * **Automatic Version Tracking:** When `auto_migrate = true`, the chassis executes pending migrations against the target database during boot, recording versions in the standard `schema_migrations` table.
 
 ### Initial Authorization Schema
-The baseline migration [`db/migrations/20260919000001_create_auth_user_roles.sql`](../db/migrations/20260919000001_create_auth_user_roles.sql) establishes:
+The baseline migration [`db/migrations/20260919000001_create_auth_user_roles.sql`](../db/migrations/20260919000001_create_auth_user_roles.sql) establishes a multi-tenant composite-key table:
 
 ```sql
 CREATE TABLE IF NOT EXISTS auth_user_roles (
-    user_id VARCHAR(255) PRIMARY KEY,
-    email VARCHAR(255) UNIQUE NOT NULL,
-    roles JSONB NOT NULL DEFAULT '["viewer"]'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    user_id VARCHAR(255) NOT NULL,
+    tenant_id VARCHAR(255) NOT NULL DEFAULT '',
+    roles JSONB NOT NULL DEFAULT '[]'::jsonb,
+    permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, tenant_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_auth_user_roles_roles_gin ON auth_user_roles USING gin (roles);
+CREATE INDEX IF NOT EXISTS idx_auth_user_roles_lookup ON auth_user_roles (user_id, tenant_id);
+CREATE INDEX IF NOT EXISTS idx_auth_user_roles_roles ON auth_user_roles USING GIN (roles);
 ```
+
+*(See also [docs/authn.md](authn.md) for magic-link OTP/session storage and [docs/authz.md](authz.md) for Guest SDK identity helpers.)*
 
 ---
 

@@ -91,12 +91,23 @@ Fluxcells execute in a strict sandbox without direct access to sockets, filesyst
 - **RAII Auto-Rollback:** If a transaction goes out of scope or errors without an explicit `.commit()`, the host immediately issues an asynchronous `ROLLBACK`, guaranteeing no table locks are held.
 - **12-Factor Configuration:** Dynamically resolved from `DATABASE_URL` or `FLUX__DATABASE__URL`.
 
-### 2. `kv_store` (Key-Value Storage & Checkpoints)
-- **Engine:** In-process embedded **Kevy** (Redis-compatible storage engine) or external Redis/Valkey.
-- **Usage:** Durable step checkpoints (`chk:<cmd_id>:<step_name>`), deduplication rings, and high-water mark caches.
+### 2. `checkpoint` (Saga Checkpoints — `internal-storage`)
+- **Engine:** Isolated `internal-storage` tier (`kevy://embedded` or persistent Kevy volume).
+- **Usage:** Strictly reserved for durable Saga step checkpoints (`chk:<cmd_id>:<step_name>`), magic-link OTPs, and session caches. Never shares storage with guest KV.
 
-### 3. `host_broker` (Event Dispatch)
+### 3. `kv_store` & `host_redis` (Guest Application State — `fluxcell-storage`)
+- **Engine:** Isolated `fluxcell-storage` tier (Kevy or external Redis/Valkey).
+- **Usage:** Guest application KV operations (`get`/`set`/`delete`) and host-mediated Redis commands (`host_redis::execute`).
+
+### 4. `host_broker` (Event Dispatch)
 - Enables guests to publish new events or domain notifications to outbound broker topics (e.g. `orders.completed`, `notifications.email`).
+
+### 5. `host_config` (Read-Only Config Store)
+- Provides read-only access to non-secret key-value pairs defined under `[config]` in `spectra-flux.toml`.
+
+### 6. `host_service` (Outbound HTTP/GraphQL Services)
+- Executes outbound REST/GraphQL calls and health checks against services registered under `[services.<name>]`.
+- Supports host-side **`auth_token_env`** Bearer token injection (keeping upstream API tokens out of WASM guest memory) and enforces cloud metadata SSRF blocking.
 
 ---
 

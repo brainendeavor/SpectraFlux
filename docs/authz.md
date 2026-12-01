@@ -178,7 +178,7 @@ fn handle_http(req: HttpRequest) -> HttpResponse {
 
 ### TypeScript Guest SDK (`@spectraflux/sdk`)
 
-In AssemblyScript / TypeScript fluxcells:
+In AssemblyScript / TypeScript fluxcells (note: `@spectraflux/sdk` does not yet ship `userId()` / `roles()` convenience helpers like the Rust SDK, so inspect `ctx.payloadJson` or HTTP headers directly):
 
 ```typescript
 import {
@@ -220,20 +220,25 @@ registerFluxcell(new ProjectWorkerCell());
 SpectraFlux adheres strictly to the **"Postgres or Bust"** relational standard. Relational role and user permissions are stored centrally in PostgreSQL, managed via embedded compile-time migrations.
 
 ### Baseline Schema (`auth_user_roles`)
-The baseline migration [`db/migrations/20260919000001_create_auth_user_roles.sql`](../db/migrations/20260919000001_create_auth_user_roles.sql) establishes:
+The baseline migration [`db/migrations/20260919000001_create_auth_user_roles.sql`](../db/migrations/20260919000001_create_auth_user_roles.sql) establishes a multi-tenant composite-key table:
 
 ```sql
 CREATE TABLE IF NOT EXISTS auth_user_roles (
-    user_id VARCHAR(255) PRIMARY KEY,
-    email VARCHAR(255) UNIQUE NOT NULL,
-    roles JSONB NOT NULL DEFAULT '["viewer"]'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    user_id VARCHAR(255) NOT NULL,
+    tenant_id VARCHAR(255) NOT NULL DEFAULT '',
+    roles JSONB NOT NULL DEFAULT '[]'::jsonb,
+    permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, tenant_id)
 );
 
--- GIN index for high-velocity JSONB role containment queries (`@>`)
-CREATE INDEX IF NOT EXISTS idx_auth_user_roles_roles_gin ON auth_user_roles USING gin (roles);
+-- Lookup & GIN indexes for high-velocity JSONB role containment queries (`@>`)
+CREATE INDEX IF NOT EXISTS idx_auth_user_roles_lookup ON auth_user_roles (user_id, tenant_id);
+CREATE INDEX IF NOT EXISTS idx_auth_user_roles_roles ON auth_user_roles USING GIN (roles);
 ```
+
+*(For authentication and token issuance, see [docs/authn.md](authn.md) and SpectraGQL's `docs/auth-and-rbac.md`.)*
 
 ### Zero-Compiler / Zero-CLI `dbmate` Migrations
 * **Zero Container Bloat:** Migrations are embedded into the `spectra-flux` chassis binary at compile time via `include_str!`. The chassis container does not require external migration CLIs or runtimes, preserving the $< 25\text{ MB}$ image invariant.

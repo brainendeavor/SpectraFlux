@@ -79,6 +79,7 @@
 
 ## Core Documentation
 
+- **[Authentication (`authn`)](docs/authn.md)**: Built-in `magic-link` passwordless OTP & HS256 JWT issuer, per-tenant `[auth.tenants.<name>]` TTLs and `allowed_domains`, Admin/Deployer token auth, outbound `auth_token_env`, and webhook HMAC-SHA256.
 - **[Downstream Authorization (`authz`)](docs/authz.md)**: Cooperative dual-pillar security with SpectraGQL, consuming verified identity claims with zero cryptographic overhead, fine-grained domain authorization, and PostgreSQL `auth_user_roles`.
 - **[Chassis Runtime Architecture](docs/architecture.md)**: Wasmtime engine pooling, epoch interruption watchdog, and host capability imports (`host_db`, `kv_store`, `host_broker`).
 - **[Storage Architecture & Decoupled Tiers](docs/authz-and-storage.md)**: Decoupled storage tiers (`internal-storage` vs `fluxcell-storage`), unified `kevy://` URLs, PostgreSQL schema migrations via embedded `dbmate`, and `host_redis` ABI.

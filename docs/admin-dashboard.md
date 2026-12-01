@@ -31,32 +31,38 @@ The dashboard continuously tracks guest execution metrics:
 
 ---
 
-## 3. Sanitized Configuration Inspector (`/admin/api/config`)
+## 3. Admin Authentication & Sanitized Config Inspector (`/admin/api/v1/config`)
 
-To simplify debugging across staging and production environments, the console provides a live configuration inspector.
+### Admin Token Protection
+Sensitive control-plane endpoints (`GET/POST /admin/api/v1/config`, `POST /admin/api/v1/config/reload`, and `POST /admin/api/v1/security/lockdown`) enforce constant-time token verification against `FLUX_ADMIN_TOKEN` (falling back to `FLUX_DEPLOY_TOKEN`). Pass the token via `Authorization: Bearer <token>`, `x-flux-admin-token`, `x-admin-token`, or `x-deploy-token`.
+
+> [!WARNING]
+> If neither `FLUX_ADMIN_TOKEN` nor `FLUX_DEPLOY_TOKEN` is set, SpectraFlux logs a warning and permits local dev access. **Always set `FLUX_ADMIN_TOKEN` in production.**
 
 ### Security Redaction Invariant
-All sensitive connection parameters are cryptographically masked before leaving the host:
-- PostgreSQL passwords: `postgres://user:***@host:5432/db`
-- Deployer bearer tokens: `sk_deploy_***`
-- Broker access keys: `token: ***`
+Before returning the active TOML configuration from `GET /admin/api/v1/config`, SpectraFlux redacts sensitive keys (`password`, `secret`, `token`, `api_key`, `smtp_pass`) and embedded database/Redis URL passwords (`***[REDACTED]`).
 
 ---
 
-## 4. REST Observability Endpoints
+## 4. REST Observability & Control Plane Endpoints
 
-In addition to the visual web UI, all metrics and profiles are exposed via zero-allocation JSON REST APIs:
+In addition to the visual web UI, all metrics and control-plane endpoints are exposed via JSON REST APIs:
 
-| Endpoint | Method | Description |
-| :--- | :--- | :--- |
-| `/admin` | `GET` | Single-page embedded admin console (HTML/JS) |
-| `/admin/api/status` | `GET` | Chassis status, active cells, memory pools, and uptime |
-| `/admin/api/config` | `GET` | Sanitized runtime configuration |
-| `/admin/api/profiles` | `GET` | Aggregate execution profiles (p50/p95/p99) and fuel stats |
-| `/admin/api/traces` | `GET` | Recent domain and HTTP trace events |
-| `/admin/api/logs` | `GET` | Tail of internal ring buffer logs |
-| `/healthz` | `GET` | Instant HTTP 200 liveness probe |
-| `/livez` | `GET` | Database and broker readiness verification |
+| Endpoint | Method | Auth Required | Description |
+| :--- | :--- | :---: | :--- |
+| `/admin` / `/dashboard` | `GET` | No | Single-page embedded admin console (HTML/JS) |
+| `/admin/api/v1/overview` | `GET` | No | Chassis overview, active cells, routes, and sanitized summary |
+| `/admin/api/v1/config` | `GET` | **Yes** (`FLUX_ADMIN_TOKEN`) | Sanitized runtime configuration with redacted TOML preview |
+| `/admin/api/v1/config` | `POST` | **Yes** (`FLUX_ADMIN_TOKEN`) | Validate, persist, and hot-reload runtime configuration |
+| `/admin/api/v1/config/reload` | `POST` | **Yes** (`FLUX_ADMIN_TOKEN`) | Reload configuration from disk |
+| `/admin/api/v1/config/validate` | `POST` | No | Dry-run TOML config validation |
+| `/admin/api/v1/security/lockdown` | `POST` | **Yes** (`FLUX_ADMIN_TOKEN`) | Emergency deployer lockdown (flips atomic killswitches) |
+| `/admin/api/v1/traces` | `GET` | No | Recent domain and HTTP trace events (`/traces/:id` for single) |
+| `/admin/api/v1/logs` | `GET` | No | Tail of internal ring buffer logs |
+| `/admin/api/v1/services/health` | `GET` | No | Outbound service health probe status |
+| `/healthz` | `GET` | No | Instant HTTP 200 liveness probe |
+| `/readyz` | `GET` | No | Chassis readiness verification |
+| `/metrics` | `GET` | No | Prometheus metrics endpoint |
 
 ---
 
