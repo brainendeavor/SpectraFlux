@@ -830,3 +830,115 @@ where
         error_response(StatusCode::SERVICE_UNAVAILABLE, "POSTGRES_REQUIRED", "PostgreSQL feature required")
     }
 }
+
+/// Sanitized runtime diagnostics snapshot for troubleshooting external integrations
+/// (mailer provider/keys, auth policies, broker, database, routes, and recent logs).
+/// Protected by `is_admin_authorized` and NEVER exposes raw secrets or API keys.
+pub fn handle_diagnostics(
+    headers: &hyper::HeaderMap,
+    query_string: Option<&str>,
+    telemetry: &TelemetryClient,
+    router: &RwLock<FluxRouter>,
+    dynamic_state: Option<&Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
+) -> Response<Full<bytes::Bytes>> {
+    if !is_admin_authorized(headers, query_string) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":"UNAUTHORIZED","message":"Valid admin token required (FLUX_ADMIN_TOKEN)"}"#,
+        );
+    }
+
+    let routes = {
+        let r = router.read().unwrap_or_else(|e| e.into_inner());
+        r.get_fluxcells_summary()
+    };
+
+    let recent_logs: Vec<_> = telemetry
+        .get_recent_logs()
+        .into_iter()
+        .rev()
+        .take(25)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+
+    let (config_source, debug_json, mailer_json, auth_json, broker_json, warnings) =
+        if let Some(ds) = dynamic_state {
+            let state = ds.load();
+            let cfg = &state.config;
+            let mut warns = state.mailer_registry.diagnose_all();
+            if cfg.database.url.is_none() && cfg.databases.is_empty() {
+                if cfg.fluxcells.get("authn").map(|c| c.enabled).unwrap_or(false) {
+                    warns.push(
+                        "[database] 'authn' fluxcell is enabled but no PostgreSQL database URL is configured (set DATABASE_URL or FLUX__DATABASE__URL).".to_string(),
+                    );
+                }
+            }
+            let mut auth_apps: Vec<&String> = cfg.auth.apps.keys().collect();
+            auth_apps.sort();
+            let auth_val = serde_json::json!({
+                "signupMode": format!("{:?}", cfg.auth.signup_mode),
+                "allowMagicLinkLogin": cfg.auth.allow_magic_link_login,
+                "allowPasswordLogin": cfg.auth.allow_password_login,
+                "magicLinkTtlSecs": cfg.auth.magic_link_ttl_secs,
+                "allowedDomains": cfg.auth.allowed_domains,
+                "apps": auth_apps,
+            });
+            let debug_val = serde_json::json!({
+                "enabled": cfg.debug.enabled,
+                "logStartupConfig": cfg.debug.startup_config_enabled(),
+                "http": cfg.debug.http_enabled(),
+                "broker": cfg.debug.broker_enabled(),
+                "auth": cfg.debug.auth_enabled(),
+                "mailer": cfg.debug.mailer_enabled(),
+            });
+            let broker_val = serde_json::json!({
+                "method": cfg.broker.method,
+                "addr": cfg.broker.addr,
+                "stream": cfg.broker.stream,
+                "consumerGroup": cfg.broker.consumer_group,
+            });
+            (
+                state.config_path.clone(),
+                debug_val,
+                state.mailer_registry.to_sanitized_json(),
+                auth_val,
+                broker_val,
+                warns,
+            )
+        } else {
+            let m = crate::mailer::MailerConfig::from_env();
+            let d = crate::config::DebugConfig::from_env();
+            let warns = m.diagnose(None);
+            (
+                "env-only (no dynamic state)".to_string(),
+                serde_json::json!({
+                    "enabled": d.enabled,
+                    "logStartupConfig": d.startup_config_enabled(),
+                    "http": d.http_enabled(),
+                    "broker": d.broker_enabled(),
+                    "auth": d.auth_enabled(),
+                    "mailer": d.mailer_enabled(),
+                }),
+                m.to_sanitized_json(),
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+                warns,
+            )
+        };
+
+    let body = serde_json::json!({
+        "workerId": telemetry.worker_id,
+        "uptimeSeconds": telemetry.started_at.elapsed().as_secs(),
+        "configSource": config_source,
+        "debug": debug_json,
+        "warnings": warnings,
+        "mailer": mailer_json,
+        "auth": auth_json,
+        "broker": broker_json,
+        "fluxcells": routes,
+        "recentLogs": recent_logs,
+    });
+    json_response(StatusCode::OK, body.to_string())
+}

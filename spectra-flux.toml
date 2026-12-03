@@ -20,6 +20,25 @@ port = 8081
 host = "0.0.0.0"
 
 # =============================================================================
+# Configurable Diagnostics & Debugging ([debug])
+# =============================================================================
+# Toggle targeted diagnostic logs without enabling noisy global RUST_LOG=debug.
+# Shorthand 12-factor env var:
+#   FLUX_DEBUG=true                  (enable all debug subsystems)
+#   FLUX_DEBUG=mailer,auth,startup   (enable only specific subsystems)
+# Or per-flag env vars:
+#   FLUX__DEBUG__MAILER=true, FLUX__DEBUG__AUTH=true, FLUX__DEBUG__HTTP=true,
+#   FLUX__DEBUG__BROKER=true, FLUX__DEBUG__LOG_STARTUP_CONFIG=true
+# Live sanitized diagnostics endpoint: GET /_flux/debug/diagnostics
+[debug]
+enabled = false
+log_startup_config = false
+http = false
+broker = false
+auth = false
+mailer = false
+
+# =============================================================================
 # SpectraGQL Gateway Edge Admin URL
 # =============================================================================
 # Upstream edge gateway for route synchronization, rescan, and worker telemetry.

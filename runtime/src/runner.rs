@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 
 pub async fn start_server(config_override: Option<String>) -> Result<()> {
-    env_logger::init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     log::info!("🚀 Initializing SpectraFlux Engine...");
 
     // 1. Load Configuration:
@@ -58,6 +58,89 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
 
     let worker_id = format!("spectra-flux-{}", uuid::Uuid::now_v7());
     log::info!("Instance Worker ID: {}", worker_id);
+
+    // Emit proactive mailer/config diagnostics on startup
+    {
+        let state = dynamic_state.load();
+        let mailer_warnings = state.mailer_registry.diagnose_all();
+        for w in &mailer_warnings {
+            log::warn!("⚠️  Config warning: {}", w);
+        }
+        if config.debug.any_enabled() {
+            log::info!(
+                "[DEBUG] Configurable debugging ACTIVE: enabled={} startup_config={} http={} broker={} auth={} mailer={}",
+                config.debug.enabled,
+                config.debug.startup_config_enabled(),
+                config.debug.http_enabled(),
+                config.debug.broker_enabled(),
+                config.debug.auth_enabled(),
+                config.debug.mailer_enabled(),
+            );
+        }
+        if config.debug.startup_config_enabled() {
+            let mut app_mailer_names: Vec<&String> = state.mailer_registry.apps.keys().collect();
+            app_mailer_names.sort();
+            let mut app_auth_names: Vec<&String> = config.auth.apps.keys().collect();
+            app_auth_names.sort();
+            let def_m = &state.mailer_registry.default_config;
+            let key_desc = def_m
+                .api_key
+                .as_deref()
+                .map(crate::mailer::mask_secret)
+                .unwrap_or_else(|| "<unset>".to_string());
+            log::info!(
+                "[DEBUG:startup] config_source='{}' listen='{}:{}' broker='{}:{}' stream='{}' consumer_group='{}'",
+                resolved_config_path,
+                config.host,
+                config.port,
+                config.broker.method,
+                config.broker.addr,
+                config.broker.stream.as_deref().unwrap_or("<default>"),
+                config.broker.consumer_group,
+            );
+            log::info!(
+                "[DEBUG:startup] mailer.default: provider={:?} from='{} <{}>' base_url='{}' api_key={} apps={:?}",
+                def_m.provider,
+                def_m.from_name,
+                def_m.from_email,
+                def_m.base_url,
+                key_desc,
+                app_mailer_names,
+            );
+            for app_name in &app_mailer_names {
+                if let Some(am) = state.mailer_registry.apps.get(*app_name) {
+                    let ak = am
+                        .api_key
+                        .as_deref()
+                        .map(crate::mailer::mask_secret)
+                        .unwrap_or_else(|| "<unset>".to_string());
+                    log::info!(
+                        "[DEBUG:startup] mailer.apps.{}: provider={:?} from='{} <{}>' base_url='{}' api_key={}",
+                        app_name,
+                        am.provider,
+                        am.from_name,
+                        am.from_email,
+                        am.base_url,
+                        ak,
+                    );
+                }
+            }
+            log::info!(
+                "[DEBUG:startup] auth.default: signup_mode={:?} allow_magic_link={} allow_password={} magic_link_ttl={}s apps={:?}",
+                config.auth.signup_mode,
+                config.auth.allow_magic_link_login,
+                config.auth.allow_password_login,
+                config.auth.magic_link_ttl_secs,
+                app_auth_names,
+            );
+            log::info!(
+                "[DEBUG:startup] database.default_configured={} named_databases={} gateway_admin_url={:?}",
+                config.database.url.is_some(),
+                config.databases.len(),
+                config.gateway_admin_url,
+            );
+        }
+    }
 
     // 2. Initialize Telemetry Client
     let telemetry = Arc::new(TelemetryClient::new(

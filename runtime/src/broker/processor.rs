@@ -52,6 +52,14 @@ impl EventProcessor {
         self
     }
 
+    fn debug_cfg(&self) -> crate::config::DebugConfig {
+        if let Some(ds) = &self.dynamic_state {
+            ds.load().config.debug.clone()
+        } else {
+            crate::config::DebugConfig::from_env()
+        }
+    }
+
     pub fn spawn_consumer_loop(self: Arc<Self>, subjects: Vec<String>, group: String) {
         tokio::spawn(async move {
             match self.broker.subscribe(&subjects, &group).await {
@@ -69,6 +77,16 @@ impl EventProcessor {
     }
 
     pub async fn process_message(&self, msg: &BrokerMessage) {
+        let debug = self.debug_cfg();
+        if debug.broker_enabled() {
+            log::info!(
+                "[DEBUG:broker] Received event id='{}' topic='{}' attempt={} payload_bytes={}",
+                msg.id,
+                msg.topic,
+                msg.delivery_attempt,
+                msg.payload.len()
+            );
+        }
         self.telemetry.increment_processed(None);
         self.telemetry.record_log(
             "INFO",
@@ -195,6 +213,15 @@ impl EventProcessor {
 
         // 3. Dispatch event to matching WASM fluxcells
         let subscribed_cells = self.wasm_host.find_subscribed_fluxcells(&msg.topic);
+        if debug.broker_enabled() {
+            log::info!(
+                "[DEBUG:broker] Event id='{}' topic='{}' builtin_steps={} matched_wasm_cells={:?}",
+                msg.id,
+                msg.topic,
+                steps.len(),
+                subscribed_cells
+            );
+        }
         let mut all_succeeded = !steps.iter().any(|s| s.error.is_some());
         let mut dlq_requested = false;
         let mut failure_reason = steps.iter().find_map(|s| s.error.clone()).unwrap_or_default();
@@ -488,6 +515,7 @@ impl EventProcessor {
 
     async fn handle_builtin_events(&self, msg: &BrokerMessage, steps: &mut Vec<FluxcellStepSpan>) {
         if msg.topic.ends_with("requestmagiclink") || msg.topic == "auth.magic_link" {
+            let debug = self.debug_cfg();
             let step_start = std::time::Instant::now();
             let step_start_iso = chrono::Utc::now().to_rfc3339();
 
@@ -546,6 +574,13 @@ impl EventProcessor {
                             error: Some(reason.to_string()),
                             host_calls: Vec::new(),
                         });
+                        log::warn!(
+                            "[auth] Broker magic-link rejected (topic='{}', app={:?}, email='{}'): {}",
+                            msg.topic,
+                            app_override,
+                            e,
+                            reason
+                        );
                         self.telemetry.record_log(
                             "WARN",
                             &format!("Rejected magic link request for '{}': {}", e, reason),
@@ -557,6 +592,12 @@ impl EventProcessor {
                 }
                 None => {
                     let reason = "Missing required 'email' field in magic link request";
+                    log::warn!(
+                        "[auth] Broker magic-link rejected (topic='{}', app={:?}): {}",
+                        msg.topic,
+                        app_override,
+                        reason
+                    );
                     let step_duration_ms = step_start.elapsed().as_secs_f64() * 1000.0;
                     steps.push(FluxcellStepSpan {
                         fluxcell_name: "magic_link".to_string(),
@@ -685,12 +726,25 @@ impl EventProcessor {
                 rendered.html_body = rendered.html_body.replace("15 minutes", &replacement);
                 rendered.text_body = rendered.text_body.replace("15 minutes", &replacement);
             }
-            let mail_res = crate::mailer::send_transactional_email(
+            if debug.auth_enabled() || debug.broker_enabled() {
+                log::info!(
+                    "[DEBUG:auth] Broker magic-link resolved: topic='{}' email='{}' app_override={:?} provider={:?} from='{}' base_url='{}' api_key_configured={}",
+                    msg.topic,
+                    email,
+                    app_override,
+                    mailer_cfg.provider,
+                    mailer_cfg.from_email,
+                    mailer_cfg.base_url,
+                    mailer_cfg.api_key.is_some()
+                );
+            }
+            let mail_res = crate::mailer::send_transactional_email_with_debug(
                 &mailer_cfg,
                 &email,
                 &rendered.subject,
                 &rendered.html_body,
                 &rendered.text_body,
+                debug.mailer_enabled(),
             )
             .await;
 

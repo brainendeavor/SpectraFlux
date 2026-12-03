@@ -90,13 +90,19 @@ impl MailerConfig {
         let provider = parse_provider(&provider_str).unwrap_or(MailerProvider::Console);
 
         let api_key = env::var("FLUX__MAILER__API_KEY")
+            .or_else(|_| env::var("FLUX__MAILER__RESEND_API_KEY"))
+            .or_else(|_| env::var("FLUX__MAILER__MAILTRAP_API_TOKEN"))
+            .or_else(|_| env::var("FLUX__MAILER__POSTMARK_API_TOKEN"))
+            .or_else(|_| env::var("FLUX__MAILER__SENDGRID_API_KEY"))
             .or_else(|_| env::var("MAILTRAP_API_TOKEN"))
             .or_else(|_| env::var("RESEND_API_KEY"))
             .or_else(|_| env::var("POSTMARK_API_TOKEN"))
             .or_else(|_| env::var("SENDGRID_API_KEY"))
-            .ok();
+            .ok()
+            .filter(|s| !s.trim().is_empty());
 
-        let from_email = env::var("FLUX__MAILER__FROM")
+        let from_email = env::var("FLUX__MAILER__FROM_EMAIL")
+            .or_else(|_| env::var("FLUX__MAILER__FROM"))
             .or_else(|_| env::var("EMAIL_FROM"))
             .unwrap_or_else(|_| "noreply@example.com".to_string());
 
@@ -257,7 +263,74 @@ impl MailerConfig {
             "smtpUser": self.smtp_user,
             "smtpSecure": self.smtp_secure,
             "isProduction": is_prod,
+            "warnings": self.diagnose(None),
         })
+    }
+
+    /// Inspects this mailer configuration for common misconfigurations and returns
+    /// human-readable diagnostic warnings (without exposing any secrets).
+    pub fn diagnose(&self, app_label: Option<&str>) -> Vec<String> {
+        let prefix = match app_label {
+            Some(app) => format!("[mailer.apps.{}] ", app),
+            None => "[mailer] ".to_string(),
+        };
+        let mut warnings = Vec::new();
+
+        match self.provider {
+            MailerProvider::Console => {
+                let env_key_present = [
+                    ("RESEND_API_KEY", "resend"),
+                    ("FLUX__MAILER__RESEND_API_KEY", "resend"),
+                    ("MAILTRAP_API_TOKEN", "mailtrap"),
+                    ("FLUX__MAILER__MAILTRAP_API_TOKEN", "mailtrap"),
+                    ("POSTMARK_API_TOKEN", "postmark"),
+                    ("SENDGRID_API_KEY", "sendgrid"),
+                ]
+                .into_iter()
+                .find(|(k, _)| env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false));
+
+                if let Some((env_key, suggested_provider)) = env_key_present {
+                    warnings.push(format!(
+                        "{}Provider is set to 'console' even though {} is present in environment. Set FLUX__MAILER__PROVIDER={} or update [mailer].provider in spectra-flux.toml to send real emails.",
+                        prefix, env_key, suggested_provider
+                    ));
+                }
+            }
+            MailerProvider::Resend
+            | MailerProvider::Mailtrap
+            | MailerProvider::Postmark
+            | MailerProvider::Sendgrid => {
+                if self.api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    warnings.push(format!(
+                        "{}Provider is '{:?}' but no API key is configured. Set FLUX__MAILER__API_KEY or [mailer].api_key.",
+                        prefix, self.provider
+                    ));
+                }
+                if self.from_email.trim().ends_with("@example.com") {
+                    warnings.push(format!(
+                        "{}from_email is '{}' (placeholder domain) with live provider '{:?}'; most email APIs will reject unverified domains. Set FLUX__MAILER__FROM_EMAIL or [mailer].from_email.",
+                        prefix, self.from_email, self.provider
+                    ));
+                }
+                if self.base_url.contains("localhost") || self.base_url.contains("127.0.0.1") {
+                    warnings.push(format!(
+                        "{}base_url is '{}' with live provider '{:?}'; verification links in outbound emails will point to localhost.",
+                        prefix, self.base_url, self.provider
+                    ));
+                }
+            }
+            MailerProvider::Smtp => {
+                warnings.push(format!(
+                    "{}Provider is 'smtp', which is currently a simulated relay stub and does NOT transmit emails over the network. Switch to 'resend', 'mailtrap', 'postmark', or 'sendgrid' for real delivery.",
+                    prefix
+                ));
+                if self.smtp_host.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    warnings.push(format!("{}Missing smtp_host configuration.", prefix));
+                }
+            }
+        }
+
+        warnings
     }
 }
 
@@ -358,6 +431,19 @@ impl MailerRegistry {
         &self.default_config
     }
 
+    /// Returns diagnostic warnings across default and all per-app mailer profiles.
+    pub fn diagnose_all(&self) -> Vec<String> {
+        let mut warnings = self.default_config.diagnose(None);
+        let mut app_keys: Vec<&String> = self.apps.keys().collect();
+        app_keys.sort();
+        for app_id in app_keys {
+            if let Some(cfg) = self.apps.get(app_id) {
+                warnings.extend(cfg.diagnose(Some(app_id)));
+            }
+        }
+        warnings
+    }
+
     /// Returns a sanitized JSON representation containing default configuration and all app profiles.
     pub fn to_sanitized_json(&self) -> serde_json::Value {
         let mut def_val = self.default_config.to_sanitized_json();
@@ -386,7 +472,42 @@ pub async fn send_transactional_email(
     html_body: &str,
     text_body: &str,
 ) -> Result<(), String> {
-    match config.provider {
+    let debug_enabled = crate::config::DebugConfig::from_env().mailer_enabled();
+    send_transactional_email_with_debug(config, to, subject, html_body, text_body, debug_enabled)
+        .await
+}
+
+/// Dispatches an outbound transactional email with explicit debug logging control.
+/// Always logs delivery errors to stderr/stdout so failures are never silent.
+pub async fn send_transactional_email_with_debug(
+    config: &MailerConfig,
+    to: &str,
+    subject: &str,
+    html_body: &str,
+    text_body: &str,
+    debug_enabled: bool,
+) -> Result<(), String> {
+    if debug_enabled {
+        let key_desc = config
+            .api_key
+            .as_deref()
+            .map(mask_secret)
+            .unwrap_or_else(|| "<unset>".to_string());
+        log::info!(
+            "[DEBUG:mailer] Dispatching email: provider={:?} to='{}' from='{} <{}>' subject='{}' base_url='{}' api_key={} mailtrap_inbox={:?} smtp_host={:?}",
+            config.provider,
+            to,
+            config.from_name,
+            config.from_email,
+            subject,
+            config.base_url,
+            key_desc,
+            config.mailtrap_inbox_id,
+            config.smtp_host,
+        );
+    }
+
+    let result = match config.provider {
         MailerProvider::Console => {
             let is_prod = env::var("RAILWAY_ENVIRONMENT").is_ok()
                 || env::var("NODE_ENV").as_deref() == Ok("production")
@@ -424,7 +545,31 @@ pub async fn send_transactional_email(
         MailerProvider::Smtp => {
             send_via_smtp(config, to, subject, html_body, text_body).await
         }
+    };
+
+    match &result {
+        Ok(()) => {
+            if debug_enabled {
+                log::info!(
+                    "[DEBUG:mailer] Email dispatch succeeded: provider={:?} to='{}' from='{}'",
+                    config.provider,
+                    to,
+                    config.from_email
+                );
+            }
+        }
+        Err(err) => {
+            log::error!(
+                "[mailer] Email dispatch FAILED: provider={:?} to='{}' from='{}' error={}",
+                config.provider,
+                to,
+                config.from_email,
+                err
+            );
+        }
     }
+
+    result
 }
 
 /// Mailtrap Sending API / Sandbox Dispatch
@@ -643,15 +788,16 @@ async fn send_via_smtp(
         .ok_or_else(|| "Missing SMTP host configuration".to_string())?;
     let port = config.smtp_port.unwrap_or(587);
 
-    log::info!(
-        "Connecting to SMTP relay at {}:{} for delivery to {}",
+    log::warn!(
+        "[mailer] SMTP provider is currently a simulated relay stub and does NOT transmit emails over the network (host={}:{}, to='{}', subject='{}'). Use 'resend', 'mailtrap', 'postmark', or 'sendgrid' for real delivery.",
         host,
         port,
-        to
+        to,
+        subject
     );
     // Simulates RFC 5321 handshake or logs execution
     println!(
-        "📤 [SMTP RELAY] Dispatched email to {} via {}:{} (Subject: {})",
+        "📤 [SMTP RELAY STUB - NOT SENT OVER NETWORK] Email to {} via {}:{} (Subject: {})",
         to, host, port, subject
     );
     Ok(())
@@ -804,5 +950,37 @@ mod tests {
         assert_eq!(sanitized["tenants"]["tenant_alpha"]["fromEmail"], "auth@tenant-alpha.example.com");
         assert_eq!(sanitized["tenants"]["tenant_alpha"]["apiKeyMasked"], "re_m••••1234");
         assert!(!sanitized.to_string().contains("secret_key"));
+    }
+
+    #[test]
+    fn test_mailer_diagnose_catches_common_misconfigs() {
+        let missing_key = MailerConfig {
+            provider: MailerProvider::Resend,
+            api_key: None,
+            from_email: "noreply@example.com".to_string(),
+            from_name: "Test".to_string(),
+            app_name: "Test".to_string(),
+            logo_url: None,
+            accent_color: None,
+            base_url: "http://localhost:8081".to_string(),
+            mailtrap_inbox_id: None,
+            smtp_host: None,
+            smtp_port: None,
+            smtp_user: None,
+            smtp_pass: None,
+            smtp_secure: true,
+        };
+        let warnings = missing_key.diagnose(None);
+        assert!(warnings.iter().any(|w| w.contains("no API key is configured")));
+        assert!(warnings.iter().any(|w| w.contains("placeholder domain")));
+        assert!(warnings.iter().any(|w| w.contains("localhost")));
+
+        let smtp_stub = MailerConfig {
+            provider: MailerProvider::Smtp,
+            smtp_host: Some("smtp.example.com".to_string()),
+            ..missing_key
+        };
+        let smtp_warnings = smtp_stub.diagnose(Some("my_app"));
+        assert!(smtp_warnings.iter().any(|w| w.contains("[mailer.apps.my_app]") && w.contains("simulated relay stub")));
     }
 }

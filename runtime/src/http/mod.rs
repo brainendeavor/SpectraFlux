@@ -513,6 +513,15 @@ where
             deployer.as_ref(),
         ));
     }
+    if (path == "/_flux/debug/diagnostics" || path == "/admin/api/v1/diagnostics") && method == "GET" {
+        return Ok(handlers::admin::handle_diagnostics(
+            req.headers(),
+            query_string.as_deref(),
+            &telemetry,
+            &router,
+            dynamic_state.as_ref(),
+        ));
+    }
 
     // 2.1 Service Health Probes
     if (path == "/_flux/services/health" || path == "/admin/api/v1/services/health") && method == "GET" {
@@ -583,6 +592,10 @@ where
     }
 
     // 4. Fluxcell Route Dispatch
+    let debug_http = dynamic_state
+        .as_ref()
+        .map(|ds| ds.load().config.debug.http_enabled())
+        .unwrap_or_else(|| crate::config::DebugConfig::from_env().http_enabled());
     Ok(handlers::dispatch::handle_fluxcell_dispatch(
         req,
         &path,
@@ -592,6 +605,7 @@ where
         &telemetry,
         dispatcher.as_ref(),
         trace_storage.as_ref(),
+        debug_http,
     ).await)
 }
 
@@ -1705,5 +1719,66 @@ mod tests {
 
         // Clean up temporary directory
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_debug_diagnostics_endpoint() {
+        let toml_str = r#"
+            [debug]
+            mailer = true
+            auth = true
+
+            [mailer]
+            provider = "resend"
+            api_key = "re_super_secret_123456"
+            from_email = "noreply@example.com"
+            base_url = "http://localhost:8081"
+        "#;
+        let state = crate::dynamic_state::DynamicChassisState::new_from_toml(
+            toml_str,
+            "test-diag.toml".to_string(),
+            1,
+        )
+        .unwrap();
+        let dynamic_state = Arc::new(arc_swap::ArcSwap::new(Arc::new(state)));
+        let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+        let telemetry = Arc::new(crate::telemetry::TelemetryClient::new("test-diag".to_string(), "nats".to_string(), None, 50));
+        let dispatcher = Arc::new(MockDispatcher {
+            status: 200,
+            headers: vec![],
+            body: vec![],
+            should_fail: false,
+        });
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/_flux/debug/diagnostics")
+            .body(Full::new(bytes::Bytes::new()))
+            .unwrap();
+
+        let resp = handle_request_with_dynamic_state(
+            req,
+            router,
+            telemetry,
+            dispatcher,
+            None,
+            None,
+            None,
+            Some(dynamic_state),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
+        // Never leak raw API key
+        assert!(!body_str.contains("super_secret"));
+        let json: serde_json::Value = serde_json::from_str(&body_str).unwrap();
+        assert_eq!(json["debug"]["mailer"], true);
+        assert_eq!(json["debug"]["auth"], true);
+        assert_eq!(json["debug"]["http"], false);
+        assert_eq!(json["mailer"]["provider"], "resend");
+        assert!(json["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("placeholder domain")));
     }
 }

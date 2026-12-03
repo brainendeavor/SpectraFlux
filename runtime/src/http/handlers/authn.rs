@@ -24,11 +24,11 @@ use crate::auth_core::password;
 use crate::auth_core::ratelimit;
 use crate::auth_core::repo;
 use crate::auth_core::session::{self, RefreshOutcome as HostRefreshOutcome};
-use crate::config::{AuthConfig, SignupMode, TokenDeliveryMode};
+use crate::config::{AuthConfig, DebugConfig, SignupMode, TokenDeliveryMode};
 use crate::db::DatabaseRegistry;
 use crate::dynamic_state::DynamicChassisState;
 use crate::http::RouteDefinition;
-use crate::mailer::{send_transactional_email, MailerConfig};
+use crate::mailer::{send_transactional_email_with_debug, MailerConfig};
 use crate::storage::FluxStorage;
 
 pub type AuthnHttpResponse = (u16, Vec<(String, String)>, Vec<u8>);
@@ -70,6 +70,14 @@ impl<'a> RuntimeAuthHost<'a> {
             ds.load().mailer_registry.get_config(app_opt).clone()
         } else {
             MailerConfig::from_env()
+        }
+    }
+
+    fn debug_cfg(&self) -> DebugConfig {
+        if let Some(ds) = self.dynamic_state {
+            ds.load().config.debug.clone()
+        } else {
+            DebugConfig::from_env()
         }
     }
 }
@@ -253,14 +261,39 @@ impl<'a> AuthHost for RuntimeAuthHost<'a> {
     async fn check_rate_limit(&self, scope: &str, app_id: &str, subject: &str, limit: u64, window_secs: u64) -> Result<RateLimitDecision, AuthHostError> {
         let res = ratelimit::check_rate_limit(self.storage()?, scope, app_id, subject, limit, window_secs)
             .await
-            .map_err(|e| AuthHostError::internal(e.to_string()))?;
+            .map_err(|e| {
+                log::error!("[authn] check_rate_limit failed (scope='{}', app='{}'): {}", scope, app_id, e);
+                AuthHostError::internal(e.to_string())
+            })?;
+        if !res.allowed && self.debug_cfg().auth_enabled() {
+            log::info!(
+                "[DEBUG:auth] Rate limit BLOCKED: scope='{}' app='{}' subject='{}' retry_after={}s",
+                scope,
+                app_id,
+                subject,
+                res.retry_after_secs
+            );
+        }
         Ok(RateLimitDecision { allowed: res.allowed, retry_after_secs: res.retry_after_secs })
     }
 
     async fn issue_otp(&self, app_id: &str, user_id: Option<String>, email: &str, purpose: CellOtpPurpose, redirect_uri: Option<String>, ttl_secs: u64) -> Result<IssuedOtp, AuthHostError> {
-        let res = otp::issue_otp(self.storage()?, app_id, user_id, email, map_purpose(purpose), redirect_uri, ttl_secs)
+        let res = otp::issue_otp(self.storage()?, app_id, user_id.clone(), email, map_purpose(purpose), redirect_uri, ttl_secs)
             .await
-            .map_err(|e| AuthHostError::internal(e.to_string()))?;
+            .map_err(|e| {
+                log::error!("[authn] issue_otp failed (app='{}', email='{}', purpose={:?}): {}", app_id, email, purpose, e);
+                AuthHostError::internal(e.to_string())
+            })?;
+        if self.debug_cfg().auth_enabled() {
+            log::info!(
+                "[DEBUG:auth] Issued OTP: app='{}' email='{}' existing_user={} purpose={:?} ttl={}s",
+                app_id,
+                email,
+                user_id.is_some(),
+                purpose,
+                res.ttl_secs
+            );
+        }
         Ok(IssuedOtp { token: res.token, code: res.code, ttl_secs: res.ttl_secs })
     }
 
@@ -312,9 +345,38 @@ impl<'a> AuthHost for RuntimeAuthHost<'a> {
     async fn find_user_by_email(&self, app_id: &str, email: &str) -> Result<Option<AuthUserRecord>, AuthHostError> {
         #[cfg(feature = "postgres")]
         {
-            let u = repo::find_user_by_email(self.pool()?, app_id, email)
+            let pool = match self.pool() {
+                Ok(p) => p,
+                Err(e) => {
+                    log::error!(
+                        "[authn] find_user_by_email failed (app='{}', email='{}'): {}",
+                        app_id,
+                        email,
+                        e.message
+                    );
+                    return Err(e);
+                }
+            };
+            let u = repo::find_user_by_email(pool, app_id, email)
                 .await
-                .map_err(|e| AuthHostError::internal(e.to_string()))?;
+                .map_err(|e| {
+                    log::error!(
+                        "[authn] find_user_by_email DB error (app='{}', email='{}'): {}",
+                        app_id,
+                        email,
+                        e
+                    );
+                    AuthHostError::internal(e.to_string())
+                })?;
+            if self.debug_cfg().auth_enabled() {
+                log::info!(
+                    "[DEBUG:auth] find_user_by_email: app='{}' email='{}' found={} status={:?}",
+                    app_id,
+                    email,
+                    u.is_some(),
+                    u.as_ref().map(|x| x.status.as_str())
+                );
+            }
             Ok(u.map(|u| AuthUserRecord {
                 id: u.id.to_string(),
                 app_id: u.app_id.clone(),
@@ -442,7 +504,19 @@ impl<'a> AuthHost for RuntimeAuthHost<'a> {
 
     async fn send_email(&self, app_id: &str, to: &str, subject: &str, html: &str, text: &str) -> Result<(), AuthHostError> {
         let cfg = self.mailer_cfg(app_id);
-        send_transactional_email(&cfg, to, subject, html, text)
+        let debug = self.debug_cfg();
+        if debug.auth_enabled() {
+            log::info!(
+                "[DEBUG:auth] send_email: app='{}' to='{}' subject='{}' provider={:?} from='{}' api_key_configured={}",
+                app_id,
+                to,
+                subject,
+                cfg.provider,
+                cfg.from_email,
+                cfg.api_key.is_some()
+            );
+        }
+        send_transactional_email_with_debug(&cfg, to, subject, html, text, debug.mailer_enabled())
             .await
             .map_err(|e| AuthHostError::internal(e))
     }
@@ -805,5 +879,18 @@ pub async fn handle_authn_http(
         key_manager,
     };
 
-    fluxcell_authn::handlers::handle_http(&host, method, relative_path, headers, body).await
+    let debug_auth = host.debug_cfg().auth_enabled();
+    if debug_auth {
+        log::info!("[DEBUG:auth] Handling authn HTTP request: {} {}", method, relative_path);
+    }
+    let resp = fluxcell_authn::handlers::handle_http(&host, method, relative_path, headers, body).await;
+    if debug_auth {
+        log::info!(
+            "[DEBUG:auth] Completed authn HTTP request: {} {} -> status={}",
+            method,
+            relative_path,
+            resp.0
+        );
+    }
+    resp
 }

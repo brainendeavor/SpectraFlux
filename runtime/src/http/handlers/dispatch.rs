@@ -14,6 +14,7 @@ pub async fn handle_fluxcell_dispatch<B>(
     telemetry: &TelemetryClient,
     dispatcher: &dyn FluxcellHttpDispatcher,
     trace_storage: Option<&Arc<DomainTraceStorage>>,
+    debug_http: bool,
 ) -> Response<Full<bytes::Bytes>>
 where
     B: hyper::body::Body + Send + 'static,
@@ -98,6 +99,14 @@ where
                 let duration_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
                 let completed_at = chrono::Utc::now().to_rfc3339();
                 telemetry.increment_error();
+                if debug_http {
+                    log::info!(
+                        "[DEBUG:http] {} '{}' -> 404 NOT_FOUND ({:.2}ms)",
+                        method,
+                        path,
+                        duration_ms
+                    );
+                }
                 telemetry.record_log(
                     "WARN",
                     &format!("HTTP {} '{}' -> 404 NOT_FOUND: No fluxcell route matches request", method, path),
@@ -224,6 +233,18 @@ where
                 telemetry.increment_error();
             }
 
+            if debug_http {
+                log::info!(
+                    "[DEBUG:http] {} '{}' -> fluxcell='{}' rel='{}' status={} ({:.2}ms)",
+                    method,
+                    path,
+                    fluxcell_name,
+                    relative_path,
+                    status_code,
+                    duration_ms
+                );
+            }
+
             telemetry.record_log(
                 if is_ok { "INFO" } else { "ERROR" },
                 &format!(
@@ -312,6 +333,16 @@ where
             telemetry.increment_error();
             let duration_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
             let completed_at = chrono::Utc::now().to_rfc3339();
+            if debug_http {
+                log::error!(
+                    "[DEBUG:http] {} '{}' -> fluxcell='{}' DISPATCH ERROR ({:.2}ms): {}",
+                    method,
+                    path,
+                    fluxcell_name,
+                    duration_ms,
+                    e
+                );
+            }
 
             telemetry.record_log(
                 "ERROR",

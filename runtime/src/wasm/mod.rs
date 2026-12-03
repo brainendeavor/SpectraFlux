@@ -2165,13 +2165,30 @@ impl WasmHost {
                 let html = val.get("html").and_then(|v| v.as_str()).unwrap_or("");
                 let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("");
 
-                let mailer_cfg = if let Some(ref ds) = caller.data().dynamic_state {
-                    ds.load().mailer_registry.get_config(if app_id.is_empty() { None } else { Some(app_id) }).clone()
+                let (mailer_cfg, debug_mailer) = if let Some(ref ds) = caller.data().dynamic_state {
+                    let state = ds.load();
+                    (
+                        state
+                            .mailer_registry
+                            .get_config(if app_id.is_empty() { None } else { Some(app_id) })
+                            .clone(),
+                        state.config.debug.mailer_enabled(),
+                    )
                 } else {
-                    crate::mailer::MailerConfig::from_env()
+                    (
+                        crate::mailer::MailerConfig::from_env(),
+                        crate::config::DebugConfig::from_env().mailer_enabled(),
+                    )
                 };
-                run_async(crate::mailer::send_transactional_email(&mailer_cfg, to, subject, html, text))
-                    .map_err(|e| anyhow!("{}", e))
+                run_async(crate::mailer::send_transactional_email_with_debug(
+                    &mailer_cfg,
+                    to,
+                    subject,
+                    html,
+                    text,
+                    debug_mailer,
+                ))
+                .map_err(|e| anyhow!("{}", e))
             })();
             let resp = match res {
                 Ok(()) => serde_json::json!({ "ok": true }),
