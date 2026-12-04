@@ -34,9 +34,9 @@ pub fn authn_routes() -> Vec<RouteMeta> {
         RouteMeta::post("/passkeys/login/start", "Begin WebAuthn passkey sign-in"),
         RouteMeta::post("/passkeys/login/finish", "Complete WebAuthn passkey sign-in and issue tokens"),
         RouteMeta::get("/passkeys", "List registered passkeys for authenticated user"),
-        RouteMeta::delete("/passkeys/:id", "Delete a registered passkey for authenticated user"),
+        RouteMeta::delete("/passkeys/{id}", "Delete a registered passkey for authenticated user"),
         RouteMeta::get("/.well-known/jwks.json", "Global JWKS public keys"),
-        RouteMeta::get("/apps/:app/.well-known/jwks.json", "Per-app JWKS public keys"),
+        RouteMeta::get("/apps/{app}/.well-known/jwks.json", "Per-app JWKS public keys"),
         RouteMeta::get("/.well-known/openid-configuration", "OIDC Discovery document"),
         RouteMeta::get("/status", "AuthN fluxcell health and routes"),
     ]
@@ -151,6 +151,16 @@ impl Fluxcell for AuthnFluxcell {
                 Ok(jwks) => HttpResponse::json(&jwks),
                 Err(e) => HttpResponse::json_with_status(500, &serde_json::json!({ "error": e })),
             },
+            ("GET", p) if p.starts_with("/apps/") && p.ends_with("/.well-known/jwks.json") => {
+                let app_seg = p
+                    .trim_start_matches("/apps/")
+                    .trim_end_matches("/.well-known/jwks.json")
+                    .trim_matches('/');
+                match fluxcell_sdk::Crypto::jwks_json(app_seg) {
+                    Ok(jwks) => HttpResponse::json(&jwks),
+                    Err(e) => HttpResponse::json_with_status(500, &serde_json::json!({ "error": e })),
+                }
+            }
             ("GET", "/.well-known/openid-configuration") => {
                 let base = fluxcell_sdk::Config::get_or("base_url", "http://127.0.0.1:8081");
                 HttpResponse::json(&get_openid_configuration(&base, None))

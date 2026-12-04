@@ -62,6 +62,7 @@ pub struct RouteMatch<'a> {
     pub fluxcell_name: &'a str,
     pub mount_path: &'a str,
     pub relative_path: &'a str,
+    pub matched_relative_path: String,
     pub full_path: &'a str,
     pub params: HashMap<String, String>,
 }
@@ -135,7 +136,7 @@ impl FluxRouter {
         }
 
         for route in routes {
-            let clean_rel = clean_path_suffix(&route.relative_path);
+            let clean_rel = normalize_matchit_pattern(&clean_path_suffix(&route.relative_path));
             let full_path = if clean_mount.is_empty() && clean_rel.is_empty() {
                 "/".to_string()
             } else {
@@ -232,10 +233,24 @@ impl FluxRouter {
                 for (k, v) in matched.params.iter() {
                     params.insert(k.to_string(), v.to_string());
                 }
+                let mount = matched.value.mount_path.as_str();
+                let concrete_rel = if mount == "/" || mount.is_empty() {
+                    normalized_path
+                } else {
+                    normalized_path.strip_prefix(mount).unwrap_or(normalized_path)
+                };
+                let matched_relative_path = if concrete_rel.is_empty() {
+                    "/".to_string()
+                } else if concrete_rel.starts_with('/') {
+                    concrete_rel.to_string()
+                } else {
+                    format!("/{}", concrete_rel)
+                };
                 return Ok(RouteMatch {
                     fluxcell_name: &matched.value.fluxcell_name,
                     mount_path: &matched.value.mount_path,
                     relative_path: &matched.value.relative_path,
+                    matched_relative_path,
                     full_path: &matched.value.full_path,
                     params,
                 });
@@ -315,6 +330,30 @@ pub fn clean_path_suffix(suffix: &str) -> String {
     } else {
         format!("/{}", s)
     }
+}
+
+/// Normalizes Express/matchit-0.7 `:param` route segments into `matchit` 0.8 `{param}` syntax.
+pub fn normalize_matchit_pattern(path: &str) -> String {
+    if !path.contains(':') {
+        return path.to_string();
+    }
+    path.split('/')
+        .map(|seg| {
+            if let Some(name) = seg.strip_prefix(':') {
+                let mut chars = name.chars();
+                let valid = chars
+                    .next()
+                    .map(|c| c.is_ascii_alphabetic() || c == '_')
+                    .unwrap_or(false)
+                    && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if valid {
+                    return format!("{{{}}}", name);
+                }
+            }
+            seg.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 pub fn simple_url_decode(input: &str) -> String {
@@ -747,6 +786,113 @@ mod tests {
         let m = router.lookup("GET", "/health").unwrap();
         assert_eq!(m.full_path, "/health");
         assert_eq!(m.relative_path, "/health");
+        assert_eq!(m.matched_relative_path, "/health");
+    }
+
+    #[test]
+    fn test_router_parameterized_routes_and_legacy_colon_normalization() {
+        let mut router = FluxRouter::new();
+        let authn_routes = crate::http::handlers::authn::authn_routes();
+        router.register_fluxcell_routes("authn", "/authn", &authn_routes).unwrap();
+
+        let jwks = router
+            .lookup("GET", "/authn/apps/sp_sunpower/.well-known/jwks.json")
+            .unwrap();
+        assert_eq!(jwks.fluxcell_name, "authn");
+        assert_eq!(jwks.params.get("app").map(String::as_str), Some("sp_sunpower"));
+        assert_eq!(jwks.matched_relative_path, "/apps/sp_sunpower/.well-known/jwks.json");
+
+        let passkey = router
+            .lookup("DELETE", "/authn/passkeys/550e8400-e29b-41d4-a716-446655440000")
+            .unwrap();
+        assert_eq!(passkey.fluxcell_name, "authn");
+        assert_eq!(
+            passkey.params.get("id").map(String::as_str),
+            Some("550e8400-e29b-41d4-a716-446655440000")
+        );
+        assert_eq!(
+            passkey.matched_relative_path,
+            "/passkeys/550e8400-e29b-41d4-a716-446655440000"
+        );
+
+        // Legacy Express-style `:param` definitions should also normalize to matchit 0.8 `{param}`
+        let mut legacy_router = FluxRouter::new();
+        legacy_router
+            .register_fluxcell_routes(
+                "legacy",
+                "/custom",
+                &[RouteDefinition::new("GET", "/apps/:app/.well-known/jwks.json", "Legacy JWKS")],
+            )
+            .unwrap();
+        let legacy_match = legacy_router
+            .lookup("GET", "/custom/apps/acme_app/.well-known/jwks.json")
+            .unwrap();
+        assert_eq!(legacy_match.params.get("app").map(String::as_str), Some("acme_app"));
+        assert_eq!(
+            legacy_match.matched_relative_path,
+            "/apps/acme_app/.well-known/jwks.json"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_forwards_concrete_relative_path_for_parameterized_routes() {
+        let mut router = FluxRouter::new();
+        router
+            .register_fluxcell_routes(
+                "authn",
+                "/authn",
+                &crate::http::handlers::authn::authn_routes(),
+            )
+            .unwrap();
+        let router = Arc::new(std::sync::RwLock::new(router));
+        let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
+            "worker-test".to_string(),
+            "nats".to_string(),
+            None,
+            100,
+        ));
+
+        struct PathEchoDispatcher;
+        #[async_trait::async_trait]
+        impl FluxcellHttpDispatcher for PathEchoDispatcher {
+            async fn dispatch(
+                &self,
+                fluxcell_name: &str,
+                relative_path: &str,
+                _method: &str,
+                _headers: Vec<(String, String)>,
+                _body: Vec<u8>,
+            ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), anyhow::Error> {
+                Ok((
+                    200,
+                    vec![("content-type".to_string(), "text/plain".to_string())],
+                    format!("{}:{}", fluxcell_name, relative_path).into_bytes(),
+                ))
+            }
+        }
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/authn/apps/sp_sunpower/.well-known/jwks.json")
+            .body(Full::new(bytes::Bytes::new()))
+            .unwrap();
+
+        let resp = handle_request(
+            req,
+            router,
+            telemetry,
+            Arc::new(PathEchoDispatcher),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            String::from_utf8(body.to_vec()).unwrap(),
+            "authn:/apps/sp_sunpower/.well-known/jwks.json"
+        );
     }
 
     #[tokio::test]

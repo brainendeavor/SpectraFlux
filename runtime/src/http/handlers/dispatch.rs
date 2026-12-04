@@ -94,7 +94,7 @@ where
     let (fluxcell_name, relative_path_matched) = {
         let router_lock = router.read().unwrap_or_else(|e| e.into_inner());
         match router_lock.lookup(method, path) {
-            Ok(m) => (m.fluxcell_name.to_string(), m.relative_path.to_string()),
+            Ok(m) => (m.fluxcell_name.to_string(), m.matched_relative_path),
             Err(RouterError::NotFound { .. }) => {
                 let duration_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
                 let completed_at = chrono::Utc::now().to_rfc3339();
