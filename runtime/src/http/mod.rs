@@ -467,6 +467,37 @@ where
     B::Data: Send,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
+    handle_request_with_options(
+        req,
+        router,
+        telemetry,
+        dispatcher,
+        deployer,
+        trace_storage,
+        config_summary,
+        dynamic_state,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_request_with_options<B>(
+    req: Request<B>,
+    router: Arc<std::sync::RwLock<FluxRouter>>,
+    telemetry: Arc<crate::telemetry::TelemetryClient>,
+    dispatcher: Arc<dyn FluxcellHttpDispatcher>,
+    deployer: Option<Arc<crate::deployer::FluxcellDeployer>>,
+    trace_storage: Option<Arc<crate::telemetry::DomainTraceStorage>>,
+    config_summary: Option<Arc<serde_json::Value>>,
+    dynamic_state: Option<Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
+    allow_control_plane: bool,
+) -> Result<Response<Full<bytes::Bytes>>, std::convert::Infallible>
+where
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
     let method = req.method().to_string();
     let raw_path = req.uri().path().to_string();
     let query_string = req.uri().query().map(|q| q.to_string());
@@ -496,14 +527,47 @@ where
         return Ok(handlers::admin::handle_favicon());
     }
 
-    // 2. Centralized Fail-Closed Auth Gate for ALL Control-Plane & Deployer Endpoints
-    // Public probes (/healthz, /readyz, /metrics), static UI HTML shells (/admin, /dashboard),
-    // and favicons are handled above. Every /admin/api/*, /admin/logs, and /_flux/* endpoint
-    // MUST pass authentication before reaching any handler.
+    // 2. Centralized Control-Plane Isolation & Fail-Closed Auth Gate
     let is_deployer_route = path.starts_with("/_flux/deployer/");
+    let is_admin_ui_route = path == "/admin" || path == "/admin/" || path == "/dashboard";
     let is_admin_api_route = path.starts_with("/admin/api/")
         || path == "/admin/logs"
         || path.starts_with("/_flux/");
+
+    if !allow_control_plane && (is_deployer_route || is_admin_ui_route || is_admin_api_route) {
+        return Ok(handlers::error_response(
+            hyper::StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            "Control-plane endpoints are served on the dedicated admin listener",
+        ));
+    }
+
+    // Unified-UI-ready discovery endpoint (`/admin/api/v1/status`)
+    if path == "/admin/api/v1/status" && method == "GET" {
+        let auth_required = std::env::var("FLUX_ADMIN_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("FLUX_DEPLOY_TOKEN").ok().filter(|s| !s.trim().is_empty()))
+            .is_some();
+        let payload = serde_json::json!({
+            "service": "spectraflux",
+            "version": env!("CARGO_PKG_VERSION"),
+            "auth_required": auth_required,
+            "capabilities": [
+                "overview",
+                "logs",
+                "config",
+                "traces",
+                "checkpoints",
+                "services",
+                "deployer",
+                "authn_roles",
+                "diagnostics",
+                "lockdown"
+            ]
+        });
+        return Ok(handlers::json_response(hyper::StatusCode::OK, payload.to_string()));
+    }
 
     if is_deployer_route {
         if !handlers::admin::is_deployer_authorized(req.headers(), query_string.as_deref()) {

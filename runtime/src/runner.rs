@@ -456,10 +456,34 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
         }
     }
 
-    // 8. Start HTTP Server
+    // 8. Validate Admin Bind Mode deterministically at config time (never via EADDRINUSE)
+    let admin_bind_mode = config.admin.resolve_bind_mode(&config.host, config.port)?;
+    log::info!("Control-plane bind mode: {:?}", admin_bind_mode);
+
     let addr = SocketAddr::new(config.host.parse()?, config.port);
     let listener = TcpListener::bind(addr).await?;
     log::info!("HTTP server listening on http://{}", addr);
+
+    let admin_listener = match admin_bind_mode {
+        crate::config::FluxAdminBindMode::Dedicated(admin_addr) => {
+            let l = TcpListener::bind(admin_addr).await?;
+            log::info!("Admin & Deployer control plane listening on dedicated http://{}", admin_addr);
+            Some(l)
+        }
+        crate::config::FluxAdminBindMode::Shared(_) => {
+            log::info!("Admin & Deployer control plane sharing primary listener on http://{}", addr);
+            None
+        }
+        crate::config::FluxAdminBindMode::Disabled => {
+            log::info!("Admin & Deployer control plane disabled");
+            None
+        }
+    };
+
+    let primary_allow_control_plane = matches!(
+        admin_bind_mode,
+        crate::config::FluxAdminBindMode::Shared(_)
+    );
 
     let router_arc = shared_router.clone();
     let tele_arc = telemetry.clone();
@@ -470,6 +494,87 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
     let dynamic_state_arc = dynamic_state.clone();
 
     let conn_semaphore = Arc::new(tokio::sync::Semaphore::new(4096));
+    let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let drain_notify = Arc::new(tokio::sync::Notify::new());
+
+    // Spawn dedicated admin listener loop if configured
+    if let Some(admin_l) = admin_listener {
+        let sem = conn_semaphore.clone();
+        let active = active_conns.clone();
+        let notify = drain_notify.clone();
+        let r_arc = router_arc.clone();
+        let t_arc = tele_arc.clone();
+        let d_arc = wasm_dispatcher.clone();
+        let dep_arc = deployer_arc.clone();
+        let ts_arc = trace_storage_arc.clone();
+        let cs_arc = config_summary_arc.clone();
+        let ds_arc = dynamic_state_arc.clone();
+        let stop_flag = stop_signal.clone();
+
+        tokio::spawn(async move {
+            loop {
+                if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let (stream, peer_addr) = match admin_l.accept().await {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        log::error!("Admin accept error: {:?}", e);
+                        break;
+                    }
+                };
+                let permit = match sem.clone().try_acquire_owned() {
+                    Ok(p) => p,
+                    Err(_) => {
+                        drop(stream);
+                        continue;
+                    }
+                };
+                let peer_ip_header = peer_addr.ip().to_string();
+                let io = TokioIo::new(stream);
+                let r_c = r_arc.clone();
+                let t_c = t_arc.clone();
+                let d_c = d_arc.clone();
+                let dep_c = dep_arc.clone();
+                let ts_c = ts_arc.clone();
+                let cs_c = cs_arc.clone();
+                let ds_c = ds_arc.clone();
+                let active_c = active.clone();
+                let notify_c = notify.clone();
+
+                active_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let service = hyper::service::service_fn(move |mut req| {
+                        if let Ok(val) = hyper::header::HeaderValue::from_str(&peer_ip_header) {
+                            req.headers_mut().insert("x-spectra-peer-ip", val);
+                        }
+                        crate::http::handle_request_with_options(
+                            req,
+                            r_c.clone(),
+                            t_c.clone(),
+                            d_c.clone(),
+                            dep_c.clone(),
+                            Some(ts_c.clone()),
+                            Some(cs_c.clone()),
+                            Some(ds_c.clone()),
+                            true,
+                        )
+                    });
+                    let mut builder = ServerBuilder::new(hyper_util::rt::TokioExecutor::new());
+                    builder
+                        .http1()
+                        .header_read_timeout(std::time::Duration::from_secs(15));
+                    if let Err(err) = builder.serve_connection(io, service).await {
+                        log::debug!("Admin HTTP connection closed: {:?}", err);
+                    }
+                    if active_c.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                        notify_c.notify_waiters();
+                    }
+                });
+            }
+        });
+    }
 
     tokio::select! {
         res = async {
@@ -492,7 +597,10 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                 let trace_storage_clone = trace_storage_arc.clone();
                 let config_summary_clone = config_summary_arc.clone();
                 let dynamic_state_clone = dynamic_state_arc.clone();
+                let active_c = active_conns.clone();
+                let notify_c = drain_notify.clone();
 
+                active_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 tokio::spawn(async move {
                     let _permit = permit;
                     let service = hyper::service::service_fn(move |mut req| {
@@ -500,7 +608,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                         if let Ok(val) = hyper::header::HeaderValue::from_str(&peer_ip_header) {
                             req.headers_mut().insert("x-spectra-peer-ip", val);
                         }
-                        crate::http::handle_request_with_dynamic_state(
+                        crate::http::handle_request_with_options(
                             req,
                             router_clone.clone(),
                             tele_clone.clone(),
@@ -509,6 +617,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                             Some(trace_storage_clone.clone()),
                             Some(config_summary_clone.clone()),
                             Some(dynamic_state_clone.clone()),
+                            primary_allow_control_plane,
                         )
                     });
 
@@ -520,6 +629,9 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                     if let Err(err) = builder.serve_connection(io, service).await {
                         log::debug!("HTTP connection closed: {:?}", err);
                     }
+                    if active_c.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                        notify_c.notify_waiters();
+                    }
                 });
             }
             #[allow(unreachable_code)]
@@ -530,9 +642,23 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
             }
         }
         _ = tokio::signal::ctrl_c() => {
-            log::info!("Shutting down SpectraFlux Engine gracefully...");
+            log::info!("Shutting down SpectraFlux Engine gracefully (draining in-flight connections up to 10s)...");
             stop_signal.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    // Graceful connection draining up to 10s
+    let drain_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while active_conns.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        let remaining = drain_deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            log::warn!(
+                "Graceful drain timeout reached with {} active connections remaining",
+                active_conns.load(std::sync::atomic::Ordering::Relaxed)
+            );
+            break;
+        }
+        let _ = tokio::time::timeout(remaining, drain_notify.notified()).await;
     }
 
     log::info!("SpectraFlux Engine shutdown complete.");

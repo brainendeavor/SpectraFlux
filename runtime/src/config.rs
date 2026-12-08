@@ -44,7 +44,75 @@ pub struct FluxConfig {
     #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
+    pub admin: FluxAdminConfig,
+    #[serde(default)]
     pub debug: DebugConfig,
+}
+
+fn default_admin_bind_addr() -> String {
+    "127.0.0.1:3001".to_string()
+}
+
+/// Resolved binding mode for the SpectraFlux Admin & Deployer control plane (config-time only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FluxAdminBindMode {
+    Disabled,
+    /// Control plane shares the primary HTTP listener (`admin.bind_addr == host:port`).
+    Shared(std::net::SocketAddr),
+    /// Control plane runs on its own dedicated listener (`admin.bind_addr` on a distinct port).
+    Dedicated(std::net::SocketAddr),
+}
+
+/// Control-plane listener & UI configuration (`[admin]` in `spectra-flux.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FluxAdminConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_admin_bind_addr")]
+    pub bind_addr: String,
+    #[serde(default = "default_true")]
+    pub enable_ui: bool,
+}
+
+impl Default for FluxAdminConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind_addr: default_admin_bind_addr(),
+            enable_ui: true,
+        }
+    }
+}
+
+impl FluxAdminConfig {
+    /// Validates `host:port` vs `admin.bind_addr` deterministically at config time (never via EADDRINUSE).
+    pub fn resolve_bind_mode(&self, host: &str, port: u16) -> Result<FluxAdminBindMode> {
+        if !self.enabled {
+            return Ok(FluxAdminBindMode::Disabled);
+        }
+        let primary_ip: std::net::IpAddr = host
+            .parse()
+            .map_err(|e| anyhow::anyhow!("Invalid primary host '{}': {}", host, e))?;
+        let primary_sock = std::net::SocketAddr::new(primary_ip, port);
+        let admin_sock: std::net::SocketAddr = self
+            .bind_addr
+            .parse()
+            .map_err(|e| anyhow::anyhow!("Invalid admin.bind_addr '{}': {}", self.bind_addr, e))?;
+
+        if primary_sock == admin_sock {
+            Ok(FluxAdminBindMode::Shared(admin_sock))
+        } else if primary_sock.port() == admin_sock.port() {
+            anyhow::bail!(
+                "Conflicting bind addresses on port {}: primary listener is '{}' while admin.bind_addr is '{}'. \
+                 Use identical addresses for shared-port mode, or a distinct port for dedicated admin binding.",
+                primary_sock.port(),
+                primary_sock,
+                admin_sock
+            );
+        } else {
+            Ok(FluxAdminBindMode::Dedicated(admin_sock))
+        }
+    }
 }
 
 /// Configurable runtime diagnostic & debugging flags.
@@ -201,6 +269,7 @@ impl Default for FluxConfig {
             resilience: ResilienceConfig::default(),
             mailer: MailerSectionConfig::default(),
             auth: AuthConfig::default(),
+            admin: FluxAdminConfig::default(),
             debug: DebugConfig::default(),
         }
     }
@@ -544,6 +613,7 @@ impl FluxConfig {
             resilience: ResilienceConfig::default(),
             mailer: MailerSectionConfig::default(),
             auth: AuthConfig::default(),
+            admin: FluxAdminConfig::default(),
             debug: DebugConfig::default(),
         }
     }
