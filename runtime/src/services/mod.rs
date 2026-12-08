@@ -127,11 +127,26 @@ impl RegisteredService {
         } else {
             format!("/{}", path)
         };
+        // Security: reject path traversal segments in guest-supplied path
+        if clean_path.split('/').any(|seg| seg == "..") {
+            return Err(anyhow!(
+                "Security violation: path traversal ('..') is not permitted in service path '{}'",
+                clean_path
+            ));
+        }
+
         let full_url = format!("{}{}", clean_base, clean_path);
 
-        // 3. Security validation: block cloud metadata & invalid addresses
+        // 3. Security validation: enforce http/https scheme & block cloud metadata (including DNS resolution)
         let parsed_url = reqwest::Url::parse(&full_url)
             .map_err(|e| anyhow!("Invalid URL '{}' for service '{}': {}", full_url, self.name, e))?;
+        if !matches!(parsed_url.scheme(), "http" | "https") {
+            return Err(anyhow!(
+                "Security violation: unsupported scheme '{}' for service '{}'",
+                parsed_url.scheme(),
+                self.name
+            ));
+        }
 
         if let Some(host) = parsed_url.host_str() {
             if is_cloud_metadata_host(host) {
@@ -139,6 +154,19 @@ impl RegisteredService {
                     "Security violation: access to cloud metadata host '{}' is blocked",
                     host
                 ));
+            }
+            let port = parsed_url.port_or_known_default().unwrap_or(80);
+            if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+                for sa in addrs {
+                    let ip_str = sa.ip().to_string();
+                    if is_cloud_metadata_host(&ip_str) {
+                        return Err(anyhow!(
+                            "Security violation: host '{}' resolved to cloud metadata IP '{}'",
+                            host,
+                            ip_str
+                        ));
+                    }
+                }
             }
         }
 
@@ -158,12 +186,22 @@ impl RegisteredService {
         // 5. Construct request
         let mut req_builder = self.client.request(method, parsed_url);
 
-        // Default headers from service configuration
+        // Extra headers from guest caller applied FIRST, stripping security-sensitive headers
+        // so guests can never spoof Host or override service-configured Authorization.
+        for (k, v) in extra_headers {
+            let lower = k.to_ascii_lowercase();
+            if matches!(lower.as_str(), "host" | "authorization" | "proxy-authorization") {
+                continue;
+            }
+            req_builder = req_builder.header(*k, *v);
+        }
+
+        // Default headers from service configuration (take precedence over guest headers)
         for (k, v) in &self.config.headers {
             req_builder = req_builder.header(k, v);
         }
 
-        // Secret injection from 12-factor environment variable
+        // Secret injection from 12-factor environment variable (highest precedence)
         if let Some(ref env_var) = self.config.auth_token_env {
             if let Ok(token) = std::env::var(env_var) {
                 let trimmed = token.trim();
@@ -171,11 +209,6 @@ impl RegisteredService {
                     req_builder = req_builder.header("Authorization", format!("Bearer {}", trimmed));
                 }
             }
-        }
-
-        // Extra headers from caller (can override defaults)
-        for (k, v) in extra_headers {
-            req_builder = req_builder.header(*k, *v);
         }
 
         // Body payload

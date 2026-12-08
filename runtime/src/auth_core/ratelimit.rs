@@ -27,25 +27,39 @@ pub async fn check_rate_limit(
     window_secs: u64,
 ) -> Result<RateLimitResult> {
     let key = format!("authn:rl:{}:{}:{}", scope, app_id, sha256_hex(subject));
-    let current: u64 = storage
-        .get(&key)
-        .await?
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
+    let ttl = window_secs.max(1);
 
-    if current >= limit {
+    // Atomic increment via FluxStorage::execute_cmd("INCR") to eliminate TOCTOU races
+    // and avoid sliding-window TTL resets on every request.
+    let next = match storage.execute_cmd("INCR", &[key.clone()]).await {
+        Ok(val) => {
+            let count = val.as_u64().or_else(|| val.as_i64().map(|n| n.max(0) as u64)).unwrap_or(1);
+            if count == 1 {
+                // Set fixed window expiry on first hit in this window
+                let _ = storage.set(&key, &count.to_string(), ttl).await;
+            }
+            count
+        }
+        Err(_) => {
+            let current: u64 = storage
+                .get(&key)
+                .await?
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let n = current.saturating_add(1);
+            let _ = storage.set(&key, &n.to_string(), ttl).await;
+            n
+        }
+    };
+
+    if next > limit {
         return Ok(RateLimitResult {
             allowed: false,
-            count: current,
+            count: next,
             limit,
             retry_after_secs: window_secs,
         });
     }
-
-    let next = current.saturating_add(1);
-    let _ = storage
-        .set(&key, &next.to_string(), window_secs.max(1))
-        .await;
 
     Ok(RateLimitResult {
         allowed: true,

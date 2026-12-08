@@ -49,6 +49,8 @@ struct OtpCodeRecord {
     pub token_key: String,
     pub attempts: u32,
     pub max_attempts: u32,
+    #[serde(default)]
+    pub expires_at_epoch: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -106,14 +108,19 @@ pub async fn issue_otp(
         created_at: chrono::Utc::now().to_rfc3339(),
     };
 
+    let ttl = ttl_secs.max(60);
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
     let code_rec = OtpCodeRecord {
         code_hash: sha256_hex(&code),
         token_key: tok_key.clone(),
         attempts: 0,
         max_attempts: MAX_CODE_ATTEMPTS,
+        expires_at_epoch: now_epoch.saturating_add(ttl),
     };
-
-    let ttl = ttl_secs.max(60);
     storage
         .set(&tok_key, &serde_json::to_string(&tok_rec)?, ttl)
         .await?;
@@ -185,13 +192,23 @@ pub async fn redeem_otp_code(
 
     if !matched {
         code_rec.attempts = code_rec.attempts.saturating_add(1);
-        if code_rec.attempts >= code_rec.max_attempts {
-            // Burn both code and link token after max failed attempts
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let remaining_ttl = if code_rec.expires_at_epoch > 0 {
+            code_rec.expires_at_epoch.saturating_sub(now_epoch)
+        } else {
+            ttl_secs.max(1)
+        };
+        if code_rec.attempts >= code_rec.max_attempts || remaining_ttl == 0 {
+            // Burn both code and link token after max failed attempts or expiry
             let _ = storage.delete(&c_key).await;
             let _ = storage.delete(&code_rec.token_key).await;
         } else {
+            // Preserve remaining TTL rather than resetting to full window on wrong guesses
             let _ = storage
-                .set(&c_key, &serde_json::to_string(&code_rec)?, ttl_secs.max(60))
+                .set(&c_key, &serde_json::to_string(&code_rec)?, remaining_ttl)
                 .await;
         }
         return Ok(None);
