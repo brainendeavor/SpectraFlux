@@ -61,12 +61,26 @@ impl EventProcessor {
     }
 
     pub fn spawn_consumer_loop(self: Arc<Self>, subjects: Vec<String>, group: String) {
+        const MAX_CONCURRENT_MESSAGES: usize = 64;
         tokio::spawn(async move {
             match self.broker.subscribe(&subjects, &group).await {
                 Ok(mut stream) => {
-                    log::info!("Broker consumer subscribed to subjects: {:?}", subjects);
+                    log::info!(
+                        "Broker consumer subscribed to subjects: {:?} (max_concurrency={})",
+                        subjects,
+                        MAX_CONCURRENT_MESSAGES
+                    );
+                    let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_MESSAGES));
                     while let Some(msg) = stream.next().await {
-                        self.process_message(&msg).await;
+                        let permit = match semaphore.clone().acquire_owned().await {
+                            Ok(p) => p,
+                            Err(_) => break,
+                        };
+                        let processor = Arc::clone(&self);
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            processor.process_message(&msg).await;
+                        });
                     }
                 }
                 Err(e) => {
@@ -460,32 +474,27 @@ impl EventProcessor {
                             name,
                             artifact_url
                         );
-                        let dep_clone = dep.clone();
-                        let name = name.to_string();
-                        let artifact_url = artifact_url.to_string();
-                        let sha256 = sha256.to_string();
-                        let mount_path = mount_path.to_string();
-                        tokio::spawn(async move {
-                            match dep_clone
-                                .stage_remote_artifact(
-                                    &name,
-                                    &artifact_url,
-                                    &sha256,
-                                    &mount_path,
-                                    None,
-                                    None,
-                                    None,
-                                )
-                                .await
-                            {
-                                Ok(rec) => log::info!(
-                                    "Successfully staged remote fluxcell '{}' (status: {:?})",
-                                    rec.name,
-                                    rec.status
-                                ),
-                                Err(e) => log::error!("Failed to stage remote fluxcell '{}': {}", name, e),
-                            }
-                        });
+                        // Await staging directly so the broker message is only ACKed after
+                        // remote artifact download & SHA-256 verification complete.
+                        match dep
+                            .stage_remote_artifact(
+                                name,
+                                artifact_url,
+                                sha256,
+                                mount_path,
+                                None,
+                                None,
+                                None,
+                            )
+                            .await
+                        {
+                            Ok(rec) => log::info!(
+                                "Successfully staged remote fluxcell '{}' (status: {:?})",
+                                rec.name,
+                                rec.status
+                            ),
+                            Err(e) => log::error!("Failed to stage remote fluxcell '{}': {}", name, e),
+                        }
                     }
                 }
             } else if msg.topic.ends_with("activatefluxcell") || msg.topic == "deployer.activate" {

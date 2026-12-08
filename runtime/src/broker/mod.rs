@@ -146,6 +146,8 @@ impl BrokerConsumerAdapter for InMemoryBroker {
 #[cfg(feature = "nats")]
 pub struct NatsConsumerAdapter {
     client: async_nats::Client,
+    jetstream: async_nats::jetstream::Context,
+    pending_acks: Arc<tokio::sync::Mutex<HashMap<String, async_nats::jetstream::Message>>>,
 }
 
 #[cfg(feature = "nats")]
@@ -154,7 +156,12 @@ impl NatsConsumerAdapter {
         let client = async_nats::connect(addr)
             .await
             .map_err(|e| anyhow!("Failed to connect to NATS at {}: {}", addr, e))?;
-        Ok(Self { client })
+        let jetstream = async_nats::jetstream::new(client.clone());
+        Ok(Self {
+            client,
+            jetstream,
+            pending_acks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        })
     }
 }
 
@@ -171,6 +178,112 @@ impl BrokerConsumerAdapter for NatsConsumerAdapter {
         }
 
         use futures_util::StreamExt;
+
+        // Primary path: Durable NATS JetStream Pull Consumer with explicit Ack/Nak
+        let stream_name = std::env::var("FLUX__BROKER__STREAM")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "SPECTRA_MUTATIONS".to_string());
+        let durable_name: String = group
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+
+        let js_stream_res = self
+            .jetstream
+            .get_or_create_stream(async_nats::jetstream::stream::Config {
+                name: stream_name.clone(),
+                subjects: subjects.to_vec(),
+                ..Default::default()
+            })
+            .await;
+
+        if let Ok(js_stream) = js_stream_res {
+            let consumer_cfg = async_nats::jetstream::consumer::pull::Config {
+                durable_name: Some(durable_name.clone()),
+                ack_policy: async_nats::jetstream::consumer::AckPolicy::Explicit,
+                filter_subjects: subjects.to_vec(),
+                ..Default::default()
+            };
+            match js_stream.get_or_create_consumer(&durable_name, consumer_cfg).await {
+                Ok(consumer) => match consumer.messages().await {
+                    Ok(messages) => {
+                        log::info!(
+                            "Subscribed via NATS JetStream durable consumer '{}' on stream '{}' (subjects: {:?})",
+                            durable_name,
+                            stream_name,
+                            subjects
+                        );
+                        let pending = Arc::clone(&self.pending_acks);
+                        let mapped = messages.filter_map(move |res| {
+                            let pending = Arc::clone(&pending);
+                            async move {
+                                let js_msg = match res {
+                                    Ok(m) => m,
+                                    Err(e) => {
+                                        log::warn!("JetStream consumer message error: {}", e);
+                                        return None;
+                                    }
+                                };
+                                let mut headers = HashMap::new();
+                                if let Some(nats_headers) = &js_msg.message.headers {
+                                    for (k, v) in nats_headers.iter() {
+                                        if let Some(first) = v.iter().next() {
+                                            headers.insert(k.to_string(), first.to_string());
+                                        }
+                                    }
+                                }
+                                let id = headers
+                                    .get("ce-id")
+                                    .or_else(|| headers.get("ce_id"))
+                                    .cloned()
+                                    .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+                                let delivery_attempt = js_msg
+                                    .info()
+                                    .map(|i| i.delivered as u32)
+                                    .unwrap_or(1);
+                                let subject = js_msg.message.subject.to_string();
+                                let payload = js_msg.message.payload.to_vec();
+
+                                // Retain JetStream handle for explicit ack()/nack()
+                                {
+                                    let mut guard = pending.lock().await;
+                                    guard.insert(id.clone(), js_msg);
+                                }
+
+                                let mut broker_msg = BrokerMessage::new(id, subject, payload)
+                                    .with_headers(headers);
+                                broker_msg.delivery_attempt = delivery_attempt;
+                                Some(broker_msg)
+                            }
+                        });
+                        return Ok(Box::pin(mapped));
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "JetStream consumer '{}' message stream failed ({}); falling back to Core NATS queue_subscribe",
+                            durable_name,
+                            e
+                        );
+                    }
+                },
+                Err(e) => {
+                    log::warn!(
+                        "JetStream consumer '{}' creation failed ({}); falling back to Core NATS queue_subscribe",
+                        durable_name,
+                        e
+                    );
+                }
+            }
+        } else if let Err(e) = js_stream_res {
+            log::warn!(
+                "NATS JetStream stream '{}' unavailable ({}); falling back to Core NATS queue_subscribe (at-most-once)",
+                stream_name,
+                e
+            );
+        }
+
+        // Fallback path: Core NATS queue_subscribe (for dev servers without -js)
         let mut streams = Vec::new();
         for subject in subjects {
             let sub = self
@@ -207,16 +320,42 @@ impl BrokerConsumerAdapter for NatsConsumerAdapter {
         Ok(Box::pin(select_stream))
     }
 
-    async fn ack(&self, _message: &BrokerMessage) -> Result<()> {
-        // Core NATS queue subscribe auto-acknowledges
+    async fn ack(&self, message: &BrokerMessage) -> Result<()> {
+        let js_msg = {
+            let mut guard = self.pending_acks.lock().await;
+            guard.remove(&message.id)
+        };
+        if let Some(msg) = js_msg {
+            msg.ack()
+                .await
+                .map_err(|e| anyhow!("JetStream ack failed for '{}': {}", message.id, e))?;
+        }
         Ok(())
     }
 
-    async fn nack(&self, _message: &BrokerMessage, _delay: Duration) -> Result<()> {
+    async fn nack(&self, message: &BrokerMessage, delay: Duration) -> Result<()> {
+        let js_msg = {
+            let mut guard = self.pending_acks.lock().await;
+            guard.remove(&message.id)
+        };
+        if let Some(msg) = js_msg {
+            msg.ack_with(async_nats::jetstream::AckKind::Nak(Some(delay)))
+                .await
+                .map_err(|e| anyhow!("JetStream nack failed for '{}': {}", message.id, e))?;
+        }
         Ok(())
     }
 
     async fn publish(&self, topic: &str, payload: &[u8]) -> Result<()> {
+        if let Ok(ack_fut) = self
+            .jetstream
+            .publish(topic.to_string(), payload.to_vec().into())
+            .await
+        {
+            if ack_fut.await.is_ok() {
+                return Ok(());
+            }
+        }
         self.client
             .publish(topic.to_string(), payload.to_vec().into())
             .await
