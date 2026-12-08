@@ -1,18 +1,11 @@
-use super::{error_response, html_response, json_response, svg_response};
-use crate::http::{FluxRouter, ADMIN_HTML, FAVICON_SVG};
+use super::{error_response, json_response};
+pub use super::admin_ui::{handle_dashboard, handle_favicon};
+use crate::http::FluxRouter;
 use crate::telemetry::{DomainTraceStorage, TelemetryClient};
 use http_body_util::Full;
 use hyper::{Request, Response, StatusCode};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-
-pub fn handle_dashboard() -> Response<Full<bytes::Bytes>> {
-    html_response(StatusCode::OK, ADMIN_HTML)
-}
-
-pub fn handle_favicon() -> Response<Full<bytes::Bytes>> {
-    svg_response(StatusCode::OK, FAVICON_SVG)
-}
 
 pub fn handle_logs(telemetry: &TelemetryClient) -> Response<Full<bytes::Bytes>> {
     let logs = telemetry.get_recent_logs();

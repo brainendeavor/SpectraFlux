@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod admin_ui;
 pub mod authn;
 pub mod deployer;
 pub mod dispatch;

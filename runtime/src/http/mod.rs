@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 pub mod handlers;
 
-pub const ADMIN_HTML: &str = include_str!("assets/admin.html");
-pub const FAVICON_SVG: &str = include_str!("assets/favicon.svg");
+pub use handlers::admin_ui::{ADMIN_HTML, FAVICON_SVG};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RouteDefinition {
@@ -593,7 +592,18 @@ where
         return Ok(handlers::admin::handle_logs(&telemetry));
     }
     if path == "/admin" || path == "/admin/" || path == "/dashboard" {
-        return Ok(handlers::admin::handle_dashboard());
+        let ui_enabled = dynamic_state
+            .as_ref()
+            .map(|ds| ds.load().config.admin.enable_ui)
+            .unwrap_or(true);
+        if !ui_enabled {
+            return Ok(handlers::error_response(
+                hyper::StatusCode::NOT_FOUND,
+                "UI_DISABLED",
+                "Embedded admin UI is disabled (admin.enable_ui = false); use /admin/api/v1/*",
+            ));
+        }
+        return Ok(handlers::admin_ui::handle_dashboard());
     }
     if path == "/admin/api/v1/overview" || path == "/admin/api/overview" {
         let current_cfg_summary = if let Some(ds) = &dynamic_state {
