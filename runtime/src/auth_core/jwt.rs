@@ -512,19 +512,30 @@ impl KeyManager {
         let kid = header.get("kid").and_then(|v| v.as_str());
         let signing_input = format!("{}.{}", parts[0], parts[1]);
 
-        match alg_str {
-            "HS256" => {
+        // Security: enforce exact match against the app's configured signing algorithm
+        // to prevent HS256 downgrade / algorithm confusion attacks.
+        let configured_alg = SigningAlgorithm::from_str(&signing_cfg.alg);
+        if alg_str != configured_alg.as_str() {
+            return Err(anyhow!(
+                "JWT algorithm mismatch: expected '{}', got '{}'",
+                configured_alg.as_str(),
+                alg_str
+            ));
+        }
+
+        match configured_alg {
+            SigningAlgorithm::Hs256 => {
                 let secret = resolve_hs256_secret(app_id, signing_cfg)?;
                 let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
                 hmac::verify(&key, signing_input.as_bytes(), &sig_bytes)
                     .map_err(|_| anyhow!("HS256 signature verification failed"))?;
             }
-            "RS256" | "EdDSA" => {
-                let expected_alg = SigningAlgorithm::from_str(alg_str);
+            SigningAlgorithm::Rs256 | SigningAlgorithm::EdDsa => {
+                // Only load existing keys; never mint a brand-new keypair during verification
                 let _ = self
                     .get_or_init_asymmetric_key(
                         app_id,
-                        expected_alg,
+                        configured_alg,
                         signing_cfg,
                         #[cfg(feature = "postgres")]
                         pg_pool,
@@ -534,19 +545,18 @@ impl KeyManager {
                 let candidates = guard
                     .get(app_id)
                     .filter(|v| !v.is_empty())
-                    .or_else(|| guard.get(""))
+                    .or_else(|| if app_id.is_empty() { guard.get("") } else { None })
                     .ok_or_else(|| anyhow!("No signing keys loaded for app"))?;
 
                 let matched = if let Some(k) = kid {
-                    candidates.iter().find(|c| c.kid() == k)
+                    candidates.iter().find(|c| c.kid() == k && c.alg() == configured_alg)
                 } else {
-                    candidates.iter().find(|c| c.alg() == expected_alg)
+                    candidates.iter().find(|c| c.alg() == configured_alg)
                 }
                 .ok_or_else(|| anyhow!("No matching JWKS key for kid {:?}", kid))?;
 
                 matched.verify(signing_input.as_bytes(), &sig_bytes)?;
             }
-            other => return Err(anyhow!("Unsupported JWT algorithm: {}", other)),
         }
 
         let claims: AccessTokenClaims = serde_json::from_slice(&payload_bytes)
@@ -562,6 +572,27 @@ impl KeyManager {
         }
         if now.saturating_add(60) < claims.nbf {
             return Err(anyhow!("JWT token not yet valid"));
+        }
+
+        // Validate issuer, audience, and app_id to prevent cross-app token replay
+        if let Some(ref expected_iss) = signing_cfg.issuer {
+            if !expected_iss.trim().is_empty() {
+                if claims.iss.as_deref() != Some(expected_iss.as_str()) {
+                    return Err(anyhow!("JWT issuer mismatch"));
+                }
+            }
+        }
+        if let Some(ref expected_aud) = signing_cfg.audience {
+            if !expected_aud.trim().is_empty() {
+                if claims.aud.as_deref() != Some(expected_aud.as_str()) {
+                    return Err(anyhow!("JWT audience mismatch"));
+                }
+            }
+        }
+        if !app_id.trim().is_empty() {
+            if claims.app_id.as_deref() != Some(app_id) {
+                return Err(anyhow!("JWT app_id mismatch"));
+            }
         }
 
         Ok(claims)
@@ -602,18 +633,11 @@ pub fn resolve_hs256_secret(app_id: &str, signing_cfg: &AuthSigningConfig) -> Re
         }
     }
 
-    let is_prod = std::env::var("RAILWAY_ENVIRONMENT").is_ok()
-        || std::env::var("NODE_ENV").as_deref() == Ok("production")
-        || std::env::var("ENVIRONMENT").as_deref() == Ok("production");
-    if is_prod {
-        return Err(anyhow!(
-            "HS256 signing secret not configured for app '{}' in production (set SPECTRA_JWT_SECRET_{} or SPECTRA_JWT_SECRET, or use RS256/EdDSA)",
-            if app_id.is_empty() { "default" } else { app_id },
-            if clean_app.is_empty() { "DEFAULT" } else { &clean_app }
-        ));
-    }
-
-    Ok("spectra_secret_key_default".to_string())
+    Err(anyhow!(
+        "HS256 signing secret not configured for app '{}' (set SPECTRA_JWT_SECRET_{} or SPECTRA_JWT_SECRET, or use RS256/EdDSA)",
+        if app_id.is_empty() { "default" } else { app_id },
+        if clean_app.is_empty() { "DEFAULT" } else { &clean_app }
+    ))
 }
 
 #[cfg(feature = "postgres")]
@@ -767,10 +791,14 @@ mod tests {
     async fn test_rs256_eddsa_hs256_mint_verify_and_jwks() {
         let km = KeyManager::new();
         let claims = sample_claims();
+        unsafe {
+            std::env::set_var("TEST_PHASE1_HS256_SECRET", "super-strong-test-secret-key-32bytes");
+        }
 
         for alg in ["RS256", "EdDSA", "HS256"] {
             let cfg = AuthSigningConfig {
                 alg: alg.to_string(),
+                hs256_secret_env: Some("TEST_PHASE1_HS256_SECRET".to_string()),
                 ..Default::default()
             };
             let jwt = km
@@ -799,6 +827,24 @@ mod tests {
             assert_eq!(verified.email, "alice@example.com");
             assert_eq!(verified.roles, vec!["member", "editor"]);
             assert_eq!(verified.app_id.as_deref(), Some("demo_app"));
+
+            // Algorithm downgrade / confusion check: token minted with `alg` must fail under a different configured alg
+            if alg == "HS256" {
+                let rs256_cfg = AuthSigningConfig {
+                    alg: "RS256".to_string(),
+                    ..Default::default()
+                };
+                let downgrade_res = km
+                    .verify_jwt(
+                        "demo_app",
+                        &jwt,
+                        &rs256_cfg,
+                        #[cfg(feature = "postgres")]
+                        None,
+                    )
+                    .await;
+                assert!(downgrade_res.is_err(), "HS256 token must be rejected when RS256 is configured");
+            }
         }
 
         let jwks = km
@@ -817,11 +863,11 @@ mod tests {
     fn test_per_app_hs256_secret_resolution() {
         let cfg = AuthSigningConfig {
             alg: "HS256".to_string(),
-            hs256_secret_env: Some("CUSTOM_APP_TEST_SECRET_XYZ".to_string()),
+            hs256_secret_env: Some("CUSTOM_APP_TEST_SECRET_UNSET_XYZ".to_string()),
             ..Default::default()
         };
-        // Explicit hs256_secret_env falls back gracefully in dev when unset
-        let sec = resolve_hs256_secret("my-app", &cfg).expect("dev fallback");
-        assert!(!sec.is_empty());
+        // Security: fail closed when no HS256 secret is configured (no hardcoded default secret)
+        let res = resolve_hs256_secret("my-app-unset", &cfg);
+        assert!(res.is_err(), "missing HS256 secret must fail closed");
     }
 }

@@ -58,6 +58,7 @@ fn verify_client_data(
     client_data_bytes: &[u8],
     expected_type: &str,
     expected_challenge_b64url: &str,
+    rp_id: &str,
     allowed_origins: &[String],
 ) -> Result<()> {
     let cd: ClientDataJson = serde_json::from_slice(client_data_bytes)
@@ -72,14 +73,22 @@ fn verify_client_data(
     if cd.challenge.trim_end_matches('=') != expected_challenge_b64url.trim_end_matches('=') {
         return Err(anyhow!("WebAuthn challenge mismatch"));
     }
-    if !allowed_origins.is_empty() {
-        let origin_norm = cd.origin.trim().trim_end_matches('/');
-        let ok = allowed_origins
+    let origin_norm = cd.origin.trim().trim_end_matches('/');
+    let ok = if !allowed_origins.is_empty() {
+        allowed_origins
             .iter()
-            .any(|o| o.trim().trim_end_matches('/').eq_ignore_ascii_case(origin_norm));
-        if !ok {
-            return Err(anyhow!("WebAuthn origin '{}' is not allowed", cd.origin));
-        }
+            .any(|o| o.trim().trim_end_matches('/').eq_ignore_ascii_case(origin_norm))
+    } else {
+        // Safe default when allowed_origins is unconfigured: require https://<rp_id>
+        // (and permit http://localhost[:port] only when rp_id is "localhost").
+        let expected_https = format!("https://{}", rp_id.trim());
+        origin_norm.eq_ignore_ascii_case(&expected_https)
+            || (rp_id.eq_ignore_ascii_case("localhost")
+                && (origin_norm.eq_ignore_ascii_case("http://localhost")
+                    || origin_norm.to_ascii_lowercase().starts_with("http://localhost:")))
+    };
+    if !ok {
+        return Err(anyhow!("WebAuthn origin '{}' is not allowed", cd.origin));
     }
     Ok(())
 }
@@ -98,6 +107,7 @@ pub fn verify_registration(
         &client_data_bytes,
         "webauthn.create",
         expected_challenge_b64,
+        rp_id,
         allowed_origins,
     )?;
 
@@ -193,6 +203,7 @@ pub fn verify_assertion(
         &client_data_bytes,
         "webauthn.get",
         expected_challenge_b64,
+        rp_id,
         allowed_origins,
     )?;
 
@@ -283,6 +294,11 @@ fn extract_cose_verifier(cose: &CborValue) -> Result<CoseVerifier> {
     match (kty, alg) {
         // EC2 P-256 / ES256 (Apple Face ID / Touch ID / iCloud Keychain default)
         (2, -7) => {
+            let crv = cbor_int_map_get_i64(cose, -1)
+                .ok_or_else(|| anyhow!("COSE ES256 key missing crv (-1)"))?;
+            if crv != 1 {
+                return Err(anyhow!("COSE ES256 key must use P-256 curve (crv=1), got {}", crv));
+            }
             let x = cbor_int_map_get_bytes(cose, -2)
                 .ok_or_else(|| anyhow!("COSE ES256 key missing x (-2)"))?;
             let y = cbor_int_map_get_bytes(cose, -3)
@@ -298,6 +314,11 @@ fn extract_cose_verifier(cose: &CborValue) -> Result<CoseVerifier> {
         }
         // OKP Ed25519 / EdDSA
         (1, -8) => {
+            let crv = cbor_int_map_get_i64(cose, -1)
+                .ok_or_else(|| anyhow!("COSE Ed25519 key missing crv (-1)"))?;
+            if crv != 6 {
+                return Err(anyhow!("COSE EdDSA key must use Ed25519 curve (crv=6), got {}", crv));
+            }
             let x = cbor_int_map_get_bytes(cose, -2)
                 .ok_or_else(|| anyhow!("COSE Ed25519 key missing x (-2)"))?;
             Ok(CoseVerifier::Ed25519(x))
