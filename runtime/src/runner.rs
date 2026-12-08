@@ -469,10 +469,21 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
     let config_summary_arc = config_summary.clone();
     let dynamic_state_arc = dynamic_state.clone();
 
+    let conn_semaphore = Arc::new(tokio::sync::Semaphore::new(4096));
+
     tokio::select! {
         res = async {
             loop {
-                let (stream, _) = listener.accept().await?;
+                let (stream, peer_addr) = listener.accept().await?;
+                let permit = match conn_semaphore.clone().try_acquire_owned() {
+                    Ok(p) => p,
+                    Err(_) => {
+                        log::warn!("Connection limit (4096) reached; dropping connection from {}", peer_addr);
+                        drop(stream);
+                        continue;
+                    }
+                };
+                let peer_ip_header = peer_addr.ip().to_string();
                 let io = TokioIo::new(stream);
                 let router_clone = router_arc.clone();
                 let tele_clone = tele_arc.clone();
@@ -483,7 +494,12 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                 let dynamic_state_clone = dynamic_state_arc.clone();
 
                 tokio::spawn(async move {
-                    let service = hyper::service::service_fn(move |req| {
+                    let _permit = permit;
+                    let service = hyper::service::service_fn(move |mut req| {
+                        // Overwrite x-spectra-peer-ip with verified TCP socket peer IP
+                        if let Ok(val) = hyper::header::HeaderValue::from_str(&peer_ip_header) {
+                            req.headers_mut().insert("x-spectra-peer-ip", val);
+                        }
                         crate::http::handle_request_with_dynamic_state(
                             req,
                             router_clone.clone(),
@@ -496,10 +512,12 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                         )
                     });
 
-                    if let Err(err) = ServerBuilder::new(hyper_util::rt::TokioExecutor::new())
-                        .serve_connection(io, service)
-                        .await
-                    {
+                    let mut builder = ServerBuilder::new(hyper_util::rt::TokioExecutor::new());
+                    builder
+                        .http1()
+                        .header_read_timeout(std::time::Duration::from_secs(15));
+
+                    if let Err(err) = builder.serve_connection(io, service).await {
                         log::debug!("HTTP connection closed: {:?}", err);
                     }
                 });

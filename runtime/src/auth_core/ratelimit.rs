@@ -55,18 +55,37 @@ pub async fn check_rate_limit(
     })
 }
 
-/// Extracts client IP from standard proxy headers (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`).
+/// Extracts client IP safely:
+/// 1. When `FLUX_TRUST_PROXY_HEADERS=true` is explicitly enabled, trusts `CF-Connecting-IP`, `X-Real-IP`, `X-Forwarded-For`.
+/// 2. Otherwise prefers the verified TCP peer IP injected by the Hyper accept loop (`x-spectra-peer-ip`),
+///    preventing unauthenticated clients from bypassing rate limits by spoofing proxy headers.
 pub fn extract_client_ip(headers: &[(String, String)]) -> String {
-    for target in ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"] {
-        for (k, v) in headers {
-            if k.eq_ignore_ascii_case(target) {
-                let first = v.split(',').next().unwrap_or("").trim();
-                if !first.is_empty() {
-                    return first.to_string();
+    let trust_proxy = std::env::var("FLUX_TRUST_PROXY_HEADERS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    if trust_proxy {
+        for target in ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"] {
+            for (k, v) in headers {
+                if k.eq_ignore_ascii_case(target) {
+                    let first = v.split(',').next().unwrap_or("").trim();
+                    if !first.is_empty() {
+                        return first.to_string();
+                    }
                 }
             }
         }
     }
+
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("x-spectra-peer-ip") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+
     "unknown".to_string()
 }
 

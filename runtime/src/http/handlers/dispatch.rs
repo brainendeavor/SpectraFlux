@@ -1,7 +1,7 @@
 use super::json_response;
 use crate::http::{FluxRouter, FluxcellHttpDispatcher, RouterError};
 use crate::telemetry::{DomainTraceStorage, TelemetryClient};
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::{Request, Response, StatusCode};
 use std::sync::{Arc, RwLock};
 
@@ -31,14 +31,9 @@ where
         .filter_map(|(k, v)| v.to_str().ok().map(|val| (k.as_str().to_string(), val.to_string())))
         .collect();
 
-    let body_bytes = match req.into_body().collect().await {
-        Ok(collected) => collected.to_bytes().to_vec(),
-        Err(e) => {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                format!("{{\"error\":\"BODY_READ_ERROR\",\"message\":\"{}\"}}", e),
-            );
-        }
+    let body_bytes = match super::collect_limited_body(req.into_body(), super::MAX_DISPATCH_BODY_BYTES).await {
+        Ok(b) => b.to_vec(),
+        Err(err_resp) => return err_resp,
     };
 
     let payload_val: serde_json::Value =

@@ -1,7 +1,7 @@
 use super::{error_response, html_response, json_response, svg_response};
 use crate::http::{FluxRouter, ADMIN_HTML, FAVICON_SVG};
 use crate::telemetry::{DomainTraceStorage, TelemetryClient};
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::{Request, Response, StatusCode};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
@@ -260,19 +260,9 @@ where
     B::Data: Send,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
-    let body_bytes = match req.into_body().collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(e) => {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                serde_json::json!({
-                    "valid": false,
-                    "errors": [format!("Failed to read request body: {}", e)],
-                    "warnings": [],
-                    "summary": null
-                }).to_string(),
-            );
-        }
+    let body_bytes = match super::collect_limited_body(req.into_body(), super::MAX_ADMIN_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(err_resp) => return err_resp,
     };
 
     let content = if let Ok(json_req) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
@@ -370,17 +360,9 @@ where
         }
     };
 
-    let body_bytes = match req.into_body().collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(e) => {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                serde_json::json!({
-                    "error": "Bad Request",
-                    "message": format!("Failed to read request body: {}", e)
-                }).to_string(),
-            );
-        }
+    let body_bytes = match super::collect_limited_body(req.into_body(), super::MAX_ADMIN_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(err_resp) => return err_resp,
     };
 
     let (content, reload) = if let Ok(json_req) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
@@ -753,9 +735,9 @@ where
     B::Data: Send,
     B::Error: std::error::Error + Send + Sync + 'static,
 {
-    let body_bytes = match req.collect().await {
-        Ok(b) => b.to_bytes(),
-        Err(e) => return error_response(StatusCode::BAD_REQUEST, "INVALID_BODY", &e.to_string()),
+    let body_bytes = match super::collect_limited_body(req.into_body(), super::MAX_ADMIN_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(err_resp) => return err_resp,
     };
     let val: serde_json::Value = match serde_json::from_slice(&body_bytes) {
         Ok(v) => v,

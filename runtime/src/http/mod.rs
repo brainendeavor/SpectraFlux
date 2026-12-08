@@ -112,9 +112,14 @@ impl FluxRouter {
         let clean = clean_path_prefix(mount_path);
         clean == "/admin"
             || clean.starts_with("/admin/")
+            || clean == "/dashboard"
+            || clean.starts_with("/dashboard/")
+            || clean == "/favicon.ico"
+            || clean == "/favicon.svg"
             || clean == "/graphql"
             || clean == "/gql"
-            || clean.starts_with("/_flux")
+            || clean == "/_flux"
+            || clean.starts_with("/_flux/")
             || clean == "/healthz"
             || clean == "/readyz"
             || clean == "/metrics"
@@ -491,7 +496,34 @@ where
         return Ok(handlers::admin::handle_favicon());
     }
 
-    // 2. Admin & Observability
+    // 2. Centralized Fail-Closed Auth Gate for ALL Control-Plane & Deployer Endpoints
+    // Public probes (/healthz, /readyz, /metrics), static UI HTML shells (/admin, /dashboard),
+    // and favicons are handled above. Every /admin/api/*, /admin/logs, and /_flux/* endpoint
+    // MUST pass authentication before reaching any handler.
+    let is_deployer_route = path.starts_with("/_flux/deployer/");
+    let is_admin_api_route = path.starts_with("/admin/api/")
+        || path == "/admin/logs"
+        || path.starts_with("/_flux/");
+
+    if is_deployer_route {
+        if !handlers::admin::is_deployer_authorized(req.headers(), query_string.as_deref()) {
+            return Ok(handlers::error_response(
+                hyper::StatusCode::UNAUTHORIZED,
+                "UNAUTHORIZED",
+                "Deployer endpoint requires valid SPECTRA_DEPLOY_TOKEN / FLUX_DEPLOY_TOKEN / FLUX_ADMIN_TOKEN",
+            ));
+        }
+    } else if is_admin_api_route {
+        if !handlers::admin::is_admin_authorized(req.headers(), query_string.as_deref()) {
+            return Ok(handlers::error_response(
+                hyper::StatusCode::UNAUTHORIZED,
+                "UNAUTHORIZED",
+                "Admin endpoint requires valid FLUX_ADMIN_TOKEN",
+            ));
+        }
+    }
+
+    // 2.1 Admin & Observability
     if path == "/admin/logs" || path == "/admin/api/v1/logs" {
         return Ok(handlers::admin::handle_logs(&telemetry));
     }
@@ -948,8 +980,15 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
         assert_eq!(json["worker_id"], "worker-test-1");
 
-        // 5. /admin/logs
-        let req = Request::builder().uri("/admin/logs").body(Full::new(bytes::Bytes::new())).unwrap();
+        // 5. /admin/logs (requires admin token)
+        unsafe {
+            std::env::set_var("FLUX_ADMIN_TOKEN", "phase1-test-admin-token");
+        }
+        let req = Request::builder()
+            .uri("/admin/logs")
+            .header("authorization", "Bearer phase1-test-admin-token")
+            .body(Full::new(bytes::Bytes::new()))
+            .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), None, None).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
@@ -971,7 +1010,11 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         // 7. /admin/api/v1/overview
-        let req = Request::builder().uri("/admin/api/v1/overview").body(Full::new(bytes::Bytes::new())).unwrap();
+        let req = Request::builder()
+            .uri("/admin/api/v1/overview")
+            .header("authorization", "Bearer phase1-test-admin-token")
+            .body(Full::new(bytes::Bytes::new()))
+            .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), None, None).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
@@ -980,7 +1023,11 @@ mod tests {
         assert!(overview.get("fluxcells").is_some());
 
         // 8. /admin/api/v1/logs
-        let req = Request::builder().uri("/admin/api/v1/logs").body(Full::new(bytes::Bytes::new())).unwrap();
+        let req = Request::builder()
+            .uri("/admin/api/v1/logs")
+            .header("authorization", "Bearer phase1-test-admin-token")
+            .body(Full::new(bytes::Bytes::new()))
+            .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), None, None).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
@@ -993,7 +1040,11 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         // 10. /admin/api/v1/checkpoints/:cmd_id
-        let req = Request::builder().uri("/admin/api/v1/checkpoints/018f3a2b-1234").body(Full::new(bytes::Bytes::new())).unwrap();
+        let req = Request::builder()
+            .uri("/admin/api/v1/checkpoints/018f3a2b-1234")
+            .header("authorization", "Bearer phase1-test-admin-token")
+            .body(Full::new(bytes::Bytes::new()))
+            .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), None, None).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
@@ -1250,10 +1301,14 @@ mod tests {
             should_fail: false,
         });
 
-        // 1. GET /_flux/deployer/status
+        // 1. GET /_flux/deployer/status (requires deployer/admin token)
+        unsafe {
+            std::env::set_var("FLUX_ADMIN_TOKEN", "phase1-test-admin-token");
+        }
         let req = Request::builder()
             .method("GET")
             .uri("/_flux/deployer/status")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), Some(deployer.clone()), None).await.unwrap();
@@ -1376,10 +1431,14 @@ mod tests {
             should_fail: false,
         });
 
-        // 1. Without trace storage
+        // 1. Without trace storage (requires admin token)
+        unsafe {
+            std::env::set_var("FLUX_ADMIN_TOKEN", "phase1-test-admin-token");
+        }
         let req = Request::builder()
             .method("GET")
             .uri("/admin/api/v1/traces")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), None, None).await.unwrap();
@@ -1434,6 +1493,7 @@ mod tests {
         let req = Request::builder()
             .method("GET")
             .uri("/admin/api/v1/traces")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), None, Some(trace_storage.clone())).await.unwrap();
@@ -1449,6 +1509,7 @@ mod tests {
         let req = Request::builder()
             .method("GET")
             .uri("/admin/api/v1/traces/0191f6a1-0000-7000-8000-000000000001")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), None, Some(trace_storage.clone())).await.unwrap();
@@ -1462,6 +1523,7 @@ mod tests {
         let req = Request::builder()
             .method("GET")
             .uri("/admin/api/v1/traces/non-existent")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), None, Some(trace_storage.clone())).await.unwrap();
@@ -1669,6 +1731,7 @@ mod tests {
         let req = Request::builder()
             .method("GET")
             .uri("/admin/api/v1/overview")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
 
@@ -1776,6 +1839,7 @@ mod tests {
             .method("POST")
             .uri("/admin/api/v1/config/validate")
             .header("Content-Type", "application/json")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::from(
                 serde_json::json!({ "content": valid_candidate }).to_string()
             )))
@@ -1804,6 +1868,7 @@ mod tests {
             .method("POST")
             .uri("/admin/api/v1/config/validate")
             .header("Content-Type", "application/json")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::from(
                 serde_json::json!({ "content": "this is [invalid toml :::" }).to_string()
             )))

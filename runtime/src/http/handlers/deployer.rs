@@ -1,7 +1,7 @@
 use super::json_response;
 use crate::deployer::FluxcellDeployer;
 use crate::http::simple_url_decode;
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::{Request, Response, StatusCode};
 use std::sync::Arc;
 
@@ -118,24 +118,30 @@ where
         _ => format!("/api/{}", cell_name),
     };
 
-    let body_bytes = match req.into_body().collect().await {
-        Ok(collected) => collected.to_bytes().to_vec(),
-        Err(e) => {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                format!("{{\"error\":\"BODY_READ_ERROR\",\"message\":\"{}\"}}", e),
-            );
-        }
+    let max_wasm_bytes = dep.config().max_wasm_size_bytes;
+    let body_bytes = match super::collect_limited_body(req.into_body(), max_wasm_bytes).await {
+        Ok(b) => b.to_vec(),
+        Err(err_resp) => return err_resp,
     };
 
     let effective_timeout = timeout_ms.or(Some(10_000));
-    match dep.stage_uploaded_artifact(
-        &cell_name,
-        body_bytes,
-        &mount_path,
-        effective_timeout,
-        None,
-    ) {
+    let dep_clone = Arc::clone(dep);
+    let cell_name_clone = cell_name.clone();
+    let mount_path_clone = mount_path.clone();
+    let stage_res = tokio::task::spawn_blocking(move || {
+        dep_clone.stage_uploaded_artifact(
+            &cell_name_clone,
+            body_bytes,
+            &mount_path_clone,
+            effective_timeout,
+            None,
+        )
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("Deployer worker task failed: {}", e))
+    .and_then(|r| r);
+
+    match stage_res {
         Ok(mut record) => {
             if auto_activate {
                 match dep.activate(&cell_name, &record.sha256) {
@@ -199,14 +205,9 @@ where
         }
     };
 
-    let body_bytes = match req.into_body().collect().await {
-        Ok(collected) => collected.to_bytes().to_vec(),
-        Err(e) => {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                format!("{{\"error\":\"BODY_READ_ERROR\",\"message\":\"{}\"}}", e),
-            );
-        }
+    let body_bytes = match super::collect_limited_body(req.into_body(), super::MAX_ADMIN_BODY_BYTES).await {
+        Ok(b) => b.to_vec(),
+        Err(err_resp) => return err_resp,
     };
 
     #[derive(serde::Deserialize)]
