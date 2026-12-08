@@ -90,6 +90,7 @@ pub enum RouterError {
     InvalidPattern(String),
 }
 
+#[derive(Clone)]
 pub struct FluxRouter {
     // Map of METHOD -> matchit::Router<RegisteredRoute>
     routers: HashMap<String, Router<RegisteredRoute>>,
@@ -411,7 +412,7 @@ pub trait FluxcellHttpDispatcher: Send + Sync {
 
 pub async fn handle_request<B>(
     req: Request<B>,
-    router: Arc<std::sync::RwLock<FluxRouter>>,
+    router: Arc<arc_swap::ArcSwap<FluxRouter>>,
     telemetry: Arc<crate::telemetry::TelemetryClient>,
     dispatcher: Arc<dyn FluxcellHttpDispatcher>,
     deployer: Option<Arc<crate::deployer::FluxcellDeployer>>,
@@ -427,7 +428,7 @@ where
 
 pub async fn handle_request_with_config<B>(
     req: Request<B>,
-    router: Arc<std::sync::RwLock<FluxRouter>>,
+    router: Arc<arc_swap::ArcSwap<FluxRouter>>,
     telemetry: Arc<crate::telemetry::TelemetryClient>,
     dispatcher: Arc<dyn FluxcellHttpDispatcher>,
     deployer: Option<Arc<crate::deployer::FluxcellDeployer>>,
@@ -454,7 +455,7 @@ where
 
 pub async fn handle_request_with_dynamic_state<B>(
     req: Request<B>,
-    router: Arc<std::sync::RwLock<FluxRouter>>,
+    router: Arc<arc_swap::ArcSwap<FluxRouter>>,
     telemetry: Arc<crate::telemetry::TelemetryClient>,
     dispatcher: Arc<dyn FluxcellHttpDispatcher>,
     deployer: Option<Arc<crate::deployer::FluxcellDeployer>>,
@@ -484,7 +485,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_request_with_options<B>(
     req: Request<B>,
-    router: Arc<std::sync::RwLock<FluxRouter>>,
+    router: Arc<arc_swap::ArcSwap<FluxRouter>>,
     telemetry: Arc<crate::telemetry::TelemetryClient>,
     dispatcher: Arc<dyn FluxcellHttpDispatcher>,
     deployer: Option<Arc<crate::deployer::FluxcellDeployer>>,
@@ -949,7 +950,7 @@ mod tests {
                 &crate::http::handlers::authn::authn_routes(),
             )
             .unwrap();
-        let router = Arc::new(std::sync::RwLock::new(router));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(router));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-test".to_string(),
             "nats".to_string(),
@@ -1002,7 +1003,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_request_probes() {
-        let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-test-1".to_string(),
             "nats".to_string(),
@@ -1138,7 +1139,7 @@ mod tests {
             "Login redirect",
         )]).unwrap();
 
-        let router = Arc::new(std::sync::RwLock::new(router));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(router));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-test".to_string(),
             "nats".to_string(),
@@ -1180,7 +1181,7 @@ mod tests {
             "Verify",
         )]).unwrap();
 
-        let router = Arc::new(std::sync::RwLock::new(router));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(router));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-test".to_string(),
             "nats".to_string(),
@@ -1214,7 +1215,7 @@ mod tests {
             "Failing route",
         )]).unwrap();
 
-        let router = Arc::new(std::sync::RwLock::new(router));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(router));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-test".to_string(),
             "nats".to_string(),
@@ -1248,7 +1249,7 @@ mod tests {
             "Echo data",
         )]).unwrap();
 
-        let router = Arc::new(std::sync::RwLock::new(router));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(router));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-test".to_string(),
             "nats".to_string(),
@@ -1296,7 +1297,7 @@ mod tests {
             "Verify",
         )]).unwrap();
 
-        let router = Arc::new(std::sync::RwLock::new(router));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(router));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-test".to_string(),
             "nats".to_string(),
@@ -1342,7 +1343,7 @@ mod tests {
         let guard = Arc::new(crate::deployer::DeployerGuard::new(true, true));
         let registry = Arc::new(crate::deployer::DeployerRegistry::new(&temp_dir).unwrap());
         let wasm_host = Arc::new(crate::wasm::WasmHost::new(5, None).unwrap());
-        let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
 
         let deployer = Arc::new(crate::deployer::FluxcellDeployer::new(
             dep_cfg,
@@ -1419,7 +1420,7 @@ mod tests {
         let guard = Arc::new(crate::deployer::DeployerGuard::new(true, true));
         let registry = Arc::new(crate::deployer::DeployerRegistry::new(&temp_dir).unwrap());
         let wasm_host = Arc::new(crate::wasm::WasmHost::new(5, None).unwrap());
-        let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
 
         let deployer = Arc::new(crate::deployer::FluxcellDeployer::new(
             dep_cfg,
@@ -1481,7 +1482,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_admin_traces_api() {
-        let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-test".to_string(),
             "nats".to_string(),
@@ -1602,7 +1603,7 @@ mod tests {
             "/votes",
             &[RouteDefinition::new("POST", "/mutate", "Cast vote")],
         ).unwrap();
-        let router = Arc::new(std::sync::RwLock::new(router));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(router));
 
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-http-test".to_string(),
@@ -1690,7 +1691,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_request_404_records_trace() {
-        let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-test".to_string(),
             "in_memory".to_string(),
@@ -1742,7 +1743,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_admin_config_endpoint() {
-        let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-cfg-test".to_string(),
             "in_memory".to_string(),
@@ -1818,7 +1819,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_admin_control_plane_config_endpoints() {
-        let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new(
             "worker-ctrl-test".to_string(),
             "in_memory".to_string(),
@@ -2043,7 +2044,7 @@ mod tests {
         )
         .unwrap();
         let dynamic_state = Arc::new(arc_swap::ArcSwap::new(Arc::new(state)));
-        let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+        let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
         let telemetry = Arc::new(crate::telemetry::TelemetryClient::new("test-diag".to_string(), "nats".to_string(), None, 50));
         let dispatcher = Arc::new(MockDispatcher {
             status: 200,

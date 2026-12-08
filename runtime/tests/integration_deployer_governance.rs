@@ -3,7 +3,7 @@ use spectra_flux::deployer::{DeployerGuard, DeployerRegistry, FluxcellDeployer, 
 use spectra_flux::http::FluxRouter;
 use spectra_flux::wasm::WasmHost;
 use std::net::IpAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 fn create_valid_wasm() -> Vec<u8> {
     wat::parse_str(
@@ -34,7 +34,7 @@ async fn test_deployer_full_staging_and_activation_lifecycle() {
     let guard = Arc::new(DeployerGuard::new(true, true));
     let registry = Arc::new(DeployerRegistry::new(&temp_dir).unwrap());
     let wasm_host = Arc::new(WasmHost::new(5, None).unwrap());
-    let router = Arc::new(RwLock::new(FluxRouter::new()));
+    let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
 
     let deployer = Arc::new(FluxcellDeployer::new(
         config.clone(),
@@ -58,7 +58,7 @@ async fn test_deployer_full_staging_and_activation_lifecycle() {
 
     // 2. Verify router has NOT mounted routes yet while staged
     {
-        let r = router.read().unwrap();
+        let r = router.load();
         assert!(r.lookup("GET", "/api/payments/status").is_err());
     }
 
@@ -72,7 +72,7 @@ async fn test_deployer_full_staging_and_activation_lifecycle() {
 
     // 4. Verify router has mounted the routes now that it is active
     {
-        let r = router.read().unwrap();
+        let r = router.load();
         let matched = r.lookup("GET", "/api/payments/status").expect("Route should be mounted");
         assert_eq!(matched.fluxcell_name, "payment-auditor");
     }
@@ -106,7 +106,7 @@ async fn test_deployer_lockdown_terminates_ingress() {
     let guard = Arc::new(DeployerGuard::new(true, true));
     let registry = Arc::new(DeployerRegistry::new(&temp_dir).unwrap());
     let wasm_host = Arc::new(WasmHost::new(5, None).unwrap());
-    let router = Arc::new(RwLock::new(FluxRouter::new()));
+    let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
 
     let deployer = Arc::new(FluxcellDeployer::new(
         config,
@@ -187,7 +187,7 @@ async fn test_deployer_sha256_mismatch_rejection() {
     let guard = Arc::new(DeployerGuard::new(true, true));
     let registry = Arc::new(DeployerRegistry::new(&temp_dir).unwrap());
     let wasm_host = Arc::new(WasmHost::new(5, None).unwrap());
-    let router = Arc::new(RwLock::new(FluxRouter::new()));
+    let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
 
     let deployer = Arc::new(FluxcellDeployer::new(
         config,

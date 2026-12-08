@@ -4,7 +4,7 @@ use crate::telemetry::{DomainTraceStorage, TelemetryClient};
 use http_body_util::Full;
 use hyper::{Request, Response, StatusCode};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 pub fn handle_dashboard() -> Response<Full<bytes::Bytes>> {
     html_response(StatusCode::OK, ADMIN_HTML)
@@ -22,16 +22,13 @@ pub fn handle_logs(telemetry: &TelemetryClient) -> Response<Full<bytes::Bytes>> 
 
 pub fn handle_overview(
     telemetry: &TelemetryClient,
-    router: &RwLock<FluxRouter>,
+    router: &arc_swap::ArcSwap<FluxRouter>,
     config_summary: Option<&serde_json::Value>,
 ) -> Response<Full<bytes::Bytes>> {
     let uptime = telemetry.started_at.elapsed().as_secs();
     let processed = telemetry.processed_events.load(Ordering::Relaxed);
     let errors = telemetry.error_count.load(Ordering::Relaxed);
-    let cells = {
-        let r = router.read().unwrap_or_else(|e| e.into_inner());
-        r.get_fluxcells_summary()
-    };
+    let cells = router.load().get_fluxcells_summary();
     let rss_bytes = get_process_rss_bytes().unwrap_or(0);
     let rss_mb = (rss_bytes as f64) / (1024.0 * 1024.0);
     let mut val = serde_json::json!({
@@ -807,7 +804,7 @@ pub fn handle_diagnostics(
     headers: &hyper::HeaderMap,
     query_string: Option<&str>,
     telemetry: &TelemetryClient,
-    router: &RwLock<FluxRouter>,
+    router: &arc_swap::ArcSwap<FluxRouter>,
     dynamic_state: Option<&Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
 ) -> Response<Full<bytes::Bytes>> {
     if !is_admin_authorized(headers, query_string) {
@@ -817,10 +814,7 @@ pub fn handle_diagnostics(
         );
     }
 
-    let routes = {
-        let r = router.read().unwrap_or_else(|e| e.into_inner());
-        r.get_fluxcells_summary()
-    };
+    let routes = router.load().get_fluxcells_summary();
 
     let recent_logs: Vec<_> = telemetry
         .get_recent_logs()

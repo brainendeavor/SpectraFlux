@@ -655,14 +655,18 @@ async fn test_service_health_http_endpoints_and_wasm_binding() {
         DynamicChassisState::new(cfg, String::new(), "test.toml".to_string(), 1),
     )));
 
+    let admin_token = "test-service-health-admin-token";
+    unsafe { std::env::set_var("FLUX_ADMIN_TOKEN", admin_token); }
+
     // 1. Test HTTP GET /_flux/services/health
     let req = hyper::Request::builder()
         .method("GET")
         .uri("/_flux/services/health")
+        .header("authorization", format!("Bearer {}", admin_token))
         .body(http_body_util::Full::new(bytes::Bytes::new()))
         .unwrap();
 
-    let router = Arc::new(std::sync::RwLock::new(FluxRouter::new()));
+    let router = Arc::new(arc_swap::ArcSwap::from_pointee(FluxRouter::new()));
     let telemetry = Arc::new(TelemetryClient::new(
         "test-worker".to_string(),
         "in_memory".to_string(),
@@ -700,6 +704,7 @@ async fn test_service_health_http_endpoints_and_wasm_binding() {
     let req = hyper::Request::builder()
         .method("GET")
         .uri("/admin/api/v1/services/health/billing")
+        .header("authorization", format!("Bearer {}", admin_token))
         .body(http_body_util::Full::new(bytes::Bytes::new()))
         .unwrap();
 
@@ -726,6 +731,7 @@ async fn test_service_health_http_endpoints_and_wasm_binding() {
     let req = hyper::Request::builder()
         .method("GET")
         .uri("/admin/api/v1/services/health/non-existent")
+        .header("authorization", format!("Bearer {}", admin_token))
         .body(http_body_util::Full::new(bytes::Bytes::new()))
         .unwrap();
 

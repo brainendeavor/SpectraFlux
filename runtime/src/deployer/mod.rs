@@ -4,7 +4,7 @@ pub mod ssrf_shield;
 
 use anyhow::{anyhow, Context, Result};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 
 pub use guard::DeployerGuard;
 pub use registry::{DeploymentAuditEvent, DeployerRegistry, FluxcellRecord, FluxcellStatus};
@@ -41,7 +41,8 @@ pub struct FluxcellDeployer {
     registry: Arc<DeployerRegistry>,
     ssrf_shield: Arc<SSRFShield>,
     wasm_host: Arc<crate::wasm::WasmHost>,
-    router: Arc<RwLock<crate::http::FluxRouter>>,
+    router: Arc<arc_swap::ArcSwap<crate::http::FluxRouter>>,
+    router_write_lock: Mutex<()>,
     http_client: reqwest::Client,
 }
 
@@ -51,7 +52,7 @@ impl FluxcellDeployer {
         guard: Arc<DeployerGuard>,
         registry: Arc<DeployerRegistry>,
         wasm_host: Arc<crate::wasm::WasmHost>,
-        router: Arc<RwLock<crate::http::FluxRouter>>,
+        router: Arc<arc_swap::ArcSwap<crate::http::FluxRouter>>,
     ) -> Self {
         let ssrf_shield = Arc::new(SSRFShield::new(
             config.allowed_artifact_hosts.clone(),
@@ -72,6 +73,7 @@ impl FluxcellDeployer {
             ssrf_shield,
             wasm_host,
             router,
+            router_write_lock: Mutex::new(()),
             http_client,
         }
     }
@@ -321,9 +323,9 @@ impl FluxcellDeployer {
             circuit_breaker: crate::wasm::CircuitBreakerConfig::default(),
         };
 
-        // 4. Check for route collisions in active router
+        // 4. Check for route collisions in active router (lock-free snapshot)
         {
-            let router_lock = self.router.read().unwrap_or_else(|e| e.into_inner());
+            let router_snapshot = self.router.load();
             let clean_mount = crate::http::clean_path_prefix(mount_path);
             for r in &meta.routes {
                 let clean_rel = crate::http::clean_path_suffix(&r.relative_path);
@@ -335,7 +337,7 @@ impl FluxcellDeployer {
                 let method = r.method.to_uppercase();
 
                 // If already registered by another cell, fail-fast
-                if let Ok(m) = router_lock.lookup(&method, &full_path) {
+                if let Ok(m) = router_snapshot.lookup(&method, &full_path) {
                     if m.fluxcell_name != name {
                         let err_msg = format!(
                             "Route collision: path '{} {}' is already claimed by active fluxcell '{}'",
@@ -452,18 +454,25 @@ impl FluxcellDeployer {
         // Register in WasmHost
         self.wasm_host.register_wasm_bytes(&record.name, bytes, wasm_cfg)?;
 
-        // Atomically update FluxRouter
-        let mut router_lock = self.router.write().unwrap_or_else(|e| e.into_inner());
+        // Atomically update FluxRouter via copy-on-write ArcSwap
+        let _write_guard = self.router_write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next_router = (**self.router.load()).clone();
         // Remove existing routes if updating an existing cell
-        router_lock.unregister_fluxcell_routes(&record.name);
-        router_lock.register_fluxcell_routes(&record.name, &record.mount_path, &record.routes)?;
+        next_router.unregister_fluxcell_routes(&record.name);
+        next_router.register_fluxcell_routes(&record.name, &record.mount_path, &record.routes)?;
+        self.router.store(Arc::new(next_router));
         Ok(())
     }
 
     /// Unmounts and removes a fluxcell completely.
     pub fn remove(&self, name: &str) -> Result<()> {
-        // 1. Unmount routes
-        self.router.write().unwrap_or_else(|e| e.into_inner()).unregister_fluxcell_routes(name);
+        // 1. Unmount routes atomically
+        {
+            let _write_guard = self.router_write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut next_router = (**self.router.load()).clone();
+            next_router.unregister_fluxcell_routes(name);
+            self.router.store(Arc::new(next_router));
+        }
         // 2. Unload from WASM host
         self.wasm_host.unregister_fluxcell(name);
         // 3. Remove record and file from disk

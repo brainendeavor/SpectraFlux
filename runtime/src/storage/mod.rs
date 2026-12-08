@@ -16,6 +16,7 @@ pub trait FluxStorage: Send + Sync {
 pub struct KevyStorage {
     store: Arc<kevy_embedded::Store>,
     incr_lock: tokio::sync::Mutex<()>,
+    persistent: bool,
 }
 
 #[cfg(feature = "kevy")]
@@ -27,6 +28,7 @@ impl KevyStorage {
         Ok(Self {
             store: Arc::new(store),
             incr_lock: tokio::sync::Mutex::new(()),
+            persistent: false,
         })
     }
 
@@ -77,6 +79,7 @@ impl KevyStorage {
         Ok(Self {
             store: Arc::new(store),
             incr_lock: tokio::sync::Mutex::new(()),
+            persistent: true,
         })
     }
 }
@@ -85,13 +88,37 @@ impl KevyStorage {
 #[async_trait::async_trait]
 impl FluxStorage for KevyStorage {
     async fn get(&self, key: &str) -> Result<Option<String>> {
-        let res = self.store.get(key.as_bytes())
-            .map_err(|e| anyhow!("kevy get error: {:?}", e))?;
-        Ok(res.and_then(|bytes| String::from_utf8(bytes).ok()))
+        if self.persistent {
+            let store = Arc::clone(&self.store);
+            let k = key.as_bytes().to_vec();
+            let res = tokio::task::spawn_blocking(move || store.get(&k))
+                .await
+                .map_err(|e| anyhow!("kevy get task error: {}", e))?
+                .map_err(|e| anyhow!("kevy get error: {:?}", e))?;
+            Ok(res.and_then(|bytes| String::from_utf8(bytes).ok()))
+        } else {
+            let res = self.store.get(key.as_bytes())
+                .map_err(|e| anyhow!("kevy get error: {:?}", e))?;
+            Ok(res.and_then(|bytes| String::from_utf8(bytes).ok()))
+        }
     }
 
     async fn set(&self, key: &str, value: &str, ttl_seconds: u64) -> Result<bool> {
-        if ttl_seconds > 0 {
+        if self.persistent {
+            let store = Arc::clone(&self.store);
+            let k = key.as_bytes().to_vec();
+            let v = value.as_bytes().to_vec();
+            tokio::task::spawn_blocking(move || {
+                if ttl_seconds > 0 {
+                    store.set_with_ttl(&k, &v, Duration::from_secs(ttl_seconds))
+                } else {
+                    store.set(&k, &v)
+                }
+            })
+            .await
+            .map_err(|e| anyhow!("kevy set task error: {}", e))?
+            .map_err(|e| anyhow!("kevy set error: {:?}", e))
+        } else if ttl_seconds > 0 {
             let ttl = Duration::from_secs(ttl_seconds);
             self.store.set_with_ttl(key.as_bytes(), value.as_bytes(), ttl)
                 .map_err(|e| anyhow!("kevy set_with_ttl error: {:?}", e))
@@ -102,15 +129,35 @@ impl FluxStorage for KevyStorage {
     }
 
     async fn delete(&self, key: &str) -> Result<bool> {
-        let count = self.store.del(&[key.as_bytes()])
-            .map_err(|e| anyhow!("kevy del error: {:?}", e))?;
-        Ok(count > 0)
+        if self.persistent {
+            let store = Arc::clone(&self.store);
+            let k = key.as_bytes().to_vec();
+            let count = tokio::task::spawn_blocking(move || store.del(&[k.as_slice()]))
+                .await
+                .map_err(|e| anyhow!("kevy del task error: {}", e))?
+                .map_err(|e| anyhow!("kevy del error: {:?}", e))?;
+            Ok(count > 0)
+        } else {
+            let count = self.store.del(&[key.as_bytes()])
+                .map_err(|e| anyhow!("kevy del error: {:?}", e))?;
+            Ok(count > 0)
+        }
     }
 
     async fn get_del(&self, key: &str) -> Result<Option<String>> {
-        let res = self.store.getdel(key.as_bytes())
-            .map_err(|e| anyhow!("kevy getdel error: {:?}", e))?;
-        Ok(res.and_then(|bytes| String::from_utf8(bytes).ok()))
+        if self.persistent {
+            let store = Arc::clone(&self.store);
+            let k = key.as_bytes().to_vec();
+            let res = tokio::task::spawn_blocking(move || store.getdel(&k))
+                .await
+                .map_err(|e| anyhow!("kevy getdel task error: {}", e))?
+                .map_err(|e| anyhow!("kevy getdel error: {:?}", e))?;
+            Ok(res.and_then(|bytes| String::from_utf8(bytes).ok()))
+        } else {
+            let res = self.store.getdel(key.as_bytes())
+                .map_err(|e| anyhow!("kevy getdel error: {:?}", e))?;
+            Ok(res.and_then(|bytes| String::from_utf8(bytes).ok()))
+        }
     }
 
     async fn execute_cmd(&self, cmd: &str, args: &[String]) -> Result<serde_json::Value> {

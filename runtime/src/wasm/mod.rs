@@ -160,16 +160,55 @@ pub struct GuestMetadata {
     pub max_memory_mb: Option<usize>,
 }
 
+/// Lightweight synchronous semaphore enforcing hard `max_instances` concurrency bounds
+/// across both Tokio blocking threads and synchronous callers (zero runtime dependency).
+struct ConcurrencyLimiter {
+    state: std::sync::Mutex<usize>,
+    cvar: std::sync::Condvar,
+}
+
+struct ConcurrencyPermit<'a> {
+    limiter: &'a ConcurrencyLimiter,
+}
+
+impl ConcurrencyLimiter {
+    fn new(max_permits: usize) -> Self {
+        Self {
+            state: std::sync::Mutex::new(max_permits.max(1)),
+            cvar: std::sync::Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> ConcurrencyPermit<'_> {
+        let mut avail = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while *avail == 0 {
+            avail = self.cvar.wait(avail).unwrap_or_else(|e| e.into_inner());
+        }
+        *avail -= 1;
+        ConcurrencyPermit { limiter: self }
+    }
+}
+
+impl Drop for ConcurrencyPermit<'_> {
+    fn drop(&mut self) {
+        let mut avail = self.limiter.state.lock().unwrap_or_else(|e| e.into_inner());
+        *avail += 1;
+        self.limiter.cvar.notify_one();
+    }
+}
+
 struct RegisteredFluxcell {
     #[allow(dead_code)]
     name: String,
+    #[allow(dead_code)]
     module: Arc<Module>,
+    instance_pre: InstancePre<HostState>,
     config: FluxcellWasmConfig,
     circuit_breaker: Arc<WasmCircuitBreaker>,
     subscriptions: Vec<String>,
     routes: Vec<crate::http::RouteDefinition>,
     migrations: Vec<crate::db::migrations::MigrationSpec>,
-    instance_pool: std::sync::Mutex<Vec<(Store<HostState>, Instance)>>,
+    concurrency: ConcurrencyLimiter,
 }
 
 struct HostState {
@@ -254,6 +293,7 @@ impl HostState {
 #[derive(Clone)]
 pub struct WasmHost {
     engine: Engine,
+    linker: Arc<Linker<HostState>>,
     epoch_tick_interval_ms: u64,
     ticker_running: Arc<AtomicBool>,
     fluxcells: Arc<RwLock<HashMap<String, Arc<RegisteredFluxcell>>>>,
@@ -306,9 +346,30 @@ impl WasmHost {
         config.epoch_interruption(true);
         config.cranelift_opt_level(OptLevel::Speed);
 
-        let engine = Engine::new(&config)
-            .map_err(|e| anyhow!("{:#}", e))
-            .context("Failed to initialize Wasmtime Engine with epoch interruption")?;
+        // Enable Wasmtime's high-velocity Pooling Allocator for fast, clean per-request instantiation
+        let mut pooling = PoolingAllocationConfig::default();
+        pooling.total_core_instances(256);
+        pooling.total_memories(256);
+        pooling.total_tables(256);
+        pooling.max_memory_size(128 * 1024 * 1024); // Supports up to `batch` profile (128 MB)
+        pooling.table_elements(10_000);
+        config.allocation_strategy(InstanceAllocationStrategy::Pooling(pooling));
+
+        let engine = match Engine::new(&config) {
+            Ok(e) => e,
+            Err(pool_err) => {
+                log::warn!(
+                    "Wasmtime pooling allocator unavailable ({:#}); falling back to on-demand allocator",
+                    pool_err
+                );
+                let mut fallback = Config::new();
+                fallback.epoch_interruption(true);
+                fallback.cranelift_opt_level(OptLevel::Speed);
+                Engine::new(&fallback)
+                    .map_err(|e| anyhow!("{:#}", e))
+                    .context("Failed to initialize Wasmtime Engine with epoch interruption")?
+            }
+        };
 
         let ticker_running = Arc::new(AtomicBool::new(true));
         let running_clone = Arc::clone(&ticker_running);
@@ -325,8 +386,9 @@ impl WasmHost {
             })
             .context("Failed to spawn epoch ticker thread")?;
 
-        Ok(Self {
-            engine,
+        let mut host = Self {
+            engine: engine.clone(),
+            linker: Arc::new(Linker::new(&engine)),
             epoch_tick_interval_ms,
             ticker_running,
             fluxcells: Arc::new(RwLock::new(HashMap::new())),
@@ -339,7 +401,11 @@ impl WasmHost {
             config_store: None,
             dynamic_state: None,
             key_manager: crate::auth_core::jwt::KeyManager::new(),
-        })
+        };
+        // Pre-bind all 10 host ABI modules once on the shared Linker
+        let shared_linker = host.create_linker()?;
+        host.linker = Arc::new(shared_linker);
+        Ok(host)
     }
 
     pub fn internal_storage(&self) -> Option<Arc<dyn crate::storage::FluxStorage>> {
@@ -423,15 +489,24 @@ impl WasmHost {
         let routes = guest_meta.routes;
         let migrations = guest_meta.migrations;
 
+        // Pre-link the module once via the shared Linker (avoids rebuilding Linker per request)
+        let instance_pre = self
+            .linker
+            .instantiate_pre(&module)
+            .map_err(|e| anyhow!("{:#}", e))
+            .with_context(|| format!("Failed to pre-instantiate WASM module for fluxcell '{}'", name))?;
+
+        let max_instances = config.max_instances.max(1);
         let reg = RegisteredFluxcell {
             name: name.to_string(),
             module: Arc::new(module),
+            instance_pre,
             config,
             circuit_breaker: cb,
             subscriptions,
             routes,
             migrations,
-            instance_pool: std::sync::Mutex::new(Vec::new()),
+            concurrency: ConcurrencyLimiter::new(max_instances),
         };
 
         self.fluxcells
@@ -837,53 +912,8 @@ impl WasmHost {
         input: &serde_json::Value,
         timeout_ms: u64,
     ) -> (Result<serde_json::Value>, Vec<crate::telemetry::HostCallSpan>) {
-        let (mut store, instance) = {
-            let mut pool_guard = fluxcell.instance_pool.lock().unwrap_or_else(|e| e.into_inner());
-            match pool_guard.pop() {
-                Some(pair) => pair,
-                None => {
-                    let limits = StoreLimitsBuilder::new()
-                        .memory_size(fluxcell.config.max_memory_bytes)
-                        .table_elements(10_000)
-                        .tables(16)
-                        .memories(4)
-                        .build();
-                    let host_state = HostState {
-                        limits,
-                        fluxcell_name: fluxcell.name.clone(),
-                        internal_storage: self.internal_storage.clone(),
-                        fluxcell_storage: self.fluxcell_storage.clone(),
-                        db_registry: self.db_registry.clone(),
-                        broker: self.broker.clone(),
-                        broker_registry: self.broker_registry.clone(),
-                        service_registry: self.service_registry.clone(),
-                        config_store: self.config_store.clone(),
-                        dynamic_state: self.dynamic_state.clone(),
-                        key_manager: self.key_manager.clone(),
-                        active_transactions: HashMap::new(),
-                        next_tx_id: 1,
-                        current_command_id: None,
-                        active_host_spans: Vec::new(),
-                    };
-                    let mut store = Store::new(&self.engine, host_state);
-                    store.limiter(|s| &mut s.limits);
-
-                    let deadline_ticks = (timeout_ms / self.epoch_tick_interval_ms.max(1)).max(10);
-                    store.set_epoch_deadline(deadline_ticks);
-
-                    let linker = match self.create_linker() {
-                        Ok(l) => l,
-                        Err(e) => return (Err(e), Vec::new()),
-                    };
-                    let instance = match linker.instantiate(&mut store, &fluxcell.module) {
-                        Ok(inst) => inst,
-                        Err(e) => return (Err(anyhow!("{:#}", e).context("Failed to instantiate WASM module")), Vec::new()),
-                    };
-
-                    (store, instance)
-                }
-            }
-        };
+        // Enforce hard max_instances concurrency cap for this fluxcell
+        let _permit = fluxcell.concurrency.acquire();
 
         // Extract command/event id from input for checkpoint scoping
         let cmd_id = input
@@ -895,14 +925,46 @@ impl WasmHost {
             .or_else(|| input.get("id"))
             .and_then(|v| v.as_str())
             .map(ToString::to_string);
-        store.data_mut().current_command_id = cmd_id;
-        store.data_mut().internal_storage = self.internal_storage.clone();
-        store.data_mut().fluxcell_storage = self.fluxcell_storage.clone();
-        store.data_mut().active_host_spans.clear();
 
-        // Reset epoch timeout ticks for this invocation
+        let limits = StoreLimitsBuilder::new()
+            .memory_size(fluxcell.config.max_memory_bytes)
+            .table_elements(10_000)
+            .tables(16)
+            .memories(4)
+            .build();
+        let host_state = HostState {
+            limits,
+            fluxcell_name: fluxcell.name.clone(),
+            internal_storage: self.internal_storage.clone(),
+            fluxcell_storage: self.fluxcell_storage.clone(),
+            db_registry: self.db_registry.clone(),
+            broker: self.broker.clone(),
+            broker_registry: self.broker_registry.clone(),
+            service_registry: self.service_registry.clone(),
+            config_store: self.config_store.clone(),
+            dynamic_state: self.dynamic_state.clone(),
+            key_manager: self.key_manager.clone(),
+            active_transactions: HashMap::new(),
+            next_tx_id: 1,
+            current_command_id: cmd_id,
+            active_host_spans: Vec::new(),
+        };
+        let mut store = Store::new(&self.engine, host_state);
+        store.limiter(|s| &mut s.limits);
+
         let deadline_ticks = (timeout_ms / self.epoch_tick_interval_ms.max(1)).max(10);
         store.set_epoch_deadline(deadline_ticks);
+
+        // Fresh pooled instantiation from pre-linked InstancePre (zero dirty state leakage, zero pinned RAM)
+        let instance = match fluxcell.instance_pre.instantiate(&mut store) {
+            Ok(inst) => inst,
+            Err(e) => {
+                return (
+                    Err(anyhow!("{:#}", e).context("Failed to instantiate WASM module")),
+                    Vec::new(),
+                );
+            }
+        };
 
         let res = (|| -> Result<serde_json::Value> {
             let memory = instance
@@ -955,21 +1017,8 @@ impl WasmHost {
         })();
 
         let spans = std::mem::take(&mut store.data_mut().active_host_spans);
-
-        match res {
-            Ok(val) => {
-                let mut pool_guard = fluxcell.instance_pool.lock().unwrap_or_else(|e| e.into_inner());
-                if pool_guard.len() < fluxcell.config.max_instances {
-                    store.data_mut().active_transactions.clear();
-                    store.data_mut().next_tx_id = 1;
-                    store.data_mut().current_command_id = None;
-                    store.data_mut().active_host_spans.clear();
-                    pool_guard.push((store, instance));
-                }
-                (Ok(val), spans)
-            }
-            Err(e) => (Err(e), spans),
-        }
+        // Store drops here, immediately returning the pooled memory/table slot cleanly to Wasmtime
+        (res, spans)
     }
 }
 

@@ -11,7 +11,7 @@ use crate::telemetry::TelemetryClient;
 use crate::wasm::{CircuitBreakerConfig, FluxcellWasmConfig, WasmHost};
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
@@ -349,7 +349,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
         }
     }
 
-    let shared_router = Arc::new(RwLock::new(router));
+    let shared_router = Arc::new(arc_swap::ArcSwap::from_pointee(router));
 
     // 6. Initialize Deployer Subsystem (if enabled)
     let deployer: Option<Arc<FluxcellDeployer>> = if config.deployer.enabled {
@@ -386,10 +386,11 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                             if let Err(e) = wasm_host.register_wasm_bytes(&record.name, &bytes, wasm_cfg) {
                                 log::error!("Failed to register persisted fluxcell '{}': {}", record.name, e);
                             } else {
-                                let mut router_lock = shared_router.write().unwrap_or_else(|e| e.into_inner());
-                                if let Err(e) = router_lock.register_fluxcell_routes(&record.name, &record.mount_path, &record.routes) {
+                                let mut next_router = (**shared_router.load()).clone();
+                                if let Err(e) = next_router.register_fluxcell_routes(&record.name, &record.mount_path, &record.routes) {
                                     log::error!("Failed to mount routes for persisted fluxcell '{}': {}", record.name, e);
                                 } else {
+                                    shared_router.store(Arc::new(next_router));
                                     log::info!("✨ Restored active fluxcell '{}' mounted at '{}'", record.name, record.mount_path);
                                 }
                             }

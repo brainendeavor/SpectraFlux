@@ -3,14 +3,14 @@ use crate::http::{FluxRouter, FluxcellHttpDispatcher, RouterError};
 use crate::telemetry::{DomainTraceStorage, TelemetryClient};
 use http_body_util::Full;
 use hyper::{Request, Response, StatusCode};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 pub async fn handle_fluxcell_dispatch<B>(
     req: Request<B>,
     path: &str,
     query_string: Option<&str>,
     method: &str,
-    router: &RwLock<FluxRouter>,
+    router: &arc_swap::ArcSwap<FluxRouter>,
     telemetry: &TelemetryClient,
     dispatcher: &dyn FluxcellHttpDispatcher,
     trace_storage: Option<&Arc<DomainTraceStorage>>,
@@ -85,10 +85,10 @@ where
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("{} {}", method, path));
 
-    // 2. Lookup route in FluxRouter (poison-safe lock recovery)
+    // 2. Lock-free lookup in FluxRouter
     let (fluxcell_name, relative_path_matched) = {
-        let router_lock = router.read().unwrap_or_else(|e| e.into_inner());
-        match router_lock.lookup(method, path) {
+        let router_guard = router.load();
+        match router_guard.lookup(method, path) {
             Ok(m) => (m.fluxcell_name.to_string(), m.matched_relative_path),
             Err(RouterError::NotFound { .. }) => {
                 let duration_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
