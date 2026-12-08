@@ -547,7 +547,6 @@ where
         let auth_required = std::env::var("FLUX_ADMIN_TOKEN")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| std::env::var("FLUX_DEPLOY_TOKEN").ok().filter(|s| !s.trim().is_empty()))
             .is_some();
         let payload = serde_json::json!({
             "service": "spectraflux",
@@ -574,7 +573,7 @@ where
             return Ok(handlers::error_response(
                 hyper::StatusCode::UNAUTHORIZED,
                 "UNAUTHORIZED",
-                "Deployer endpoint requires valid SPECTRA_DEPLOY_TOKEN / FLUX_DEPLOY_TOKEN / FLUX_ADMIN_TOKEN",
+                "Deployer endpoint requires valid FLUX_ADMIN_TOKEN",
             ));
         }
     } else if is_admin_api_route {

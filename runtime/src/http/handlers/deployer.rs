@@ -53,7 +53,7 @@ where
     if !super::admin::is_deployer_authorized(req.headers(), query_string) {
         return json_response(
             StatusCode::UNAUTHORIZED,
-            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid deploy token required (SPECTRA_DEPLOY_TOKEN or FLUX_DEPLOY_TOKEN)"}"#,
+            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid admin token required (FLUX_ADMIN_TOKEN)"}"#,
         );
     }
 
@@ -191,7 +191,7 @@ where
     if !super::admin::is_deployer_authorized(req.headers(), query_string) {
         return json_response(
             StatusCode::UNAUTHORIZED,
-            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid deploy token required (SPECTRA_DEPLOY_TOKEN or FLUX_DEPLOY_TOKEN)"}"#,
+            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid admin token required (FLUX_ADMIN_TOKEN)"}"#,
         );
     }
 
@@ -251,7 +251,7 @@ pub fn handle_remove(
     if !super::admin::is_deployer_authorized(headers, query_string) {
         return json_response(
             StatusCode::UNAUTHORIZED,
-            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid deploy token required (SPECTRA_DEPLOY_TOKEN or FLUX_DEPLOY_TOKEN)"}"#,
+            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid admin token required (FLUX_ADMIN_TOKEN)"}"#,
         );
     }
 

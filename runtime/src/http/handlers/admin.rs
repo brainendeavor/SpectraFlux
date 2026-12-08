@@ -105,16 +105,10 @@ fn check_token_match(
 }
 
 pub fn is_admin_authorized(headers: &hyper::HeaderMap, query_string: Option<&str>) -> bool {
-    let expected_token = std::env::var("FLUX_ADMIN_TOKEN")
+    let expected = match std::env::var("FLUX_ADMIN_TOKEN")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::env::var("FLUX_DEPLOY_TOKEN")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        });
-
-    let expected = match expected_token {
+    {
         Some(t) => t,
         None => {
             log::warn!("Rejected admin operation: FLUX_ADMIN_TOKEN is not configured (fail-closed)");
@@ -126,30 +120,19 @@ pub fn is_admin_authorized(headers: &hyper::HeaderMap, query_string: Option<&str
         headers,
         query_string,
         &expected,
-        &["x-flux-admin-token", "x-admin-token", "x-deploy-token"],
+        &["x-flux-admin-token", "x-admin-token"],
         &[],
     )
 }
 
 pub fn is_deployer_authorized(headers: &hyper::HeaderMap, query_string: Option<&str>) -> bool {
-    let expected_token = std::env::var("SPECTRA_DEPLOY_TOKEN")
+    let expected = match std::env::var("FLUX_ADMIN_TOKEN")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::env::var("FLUX_DEPLOY_TOKEN")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        })
-        .or_else(|| {
-            std::env::var("FLUX_ADMIN_TOKEN")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        });
-
-    let expected = match expected_token {
+    {
         Some(t) => t,
         None => {
-            log::warn!("Rejected deployer operation: SPECTRA_DEPLOY_TOKEN / FLUX_DEPLOY_TOKEN is not configured (fail-closed)");
+            log::warn!("Rejected deployer operation: FLUX_ADMIN_TOKEN is not configured (fail-closed)");
             return false;
         }
     };
@@ -158,7 +141,7 @@ pub fn is_deployer_authorized(headers: &hyper::HeaderMap, query_string: Option<&
         headers,
         query_string,
         &expected,
-        &["x-spectra-deploy-key", "x-deploy-token", "x-flux-admin-token", "x-admin-token"],
+        &["x-flux-admin-token", "x-admin-token", "x-deploy-token", "x-spectra-deploy-key"],
         &[],
     )
 }
