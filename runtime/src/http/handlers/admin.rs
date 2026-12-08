@@ -76,26 +76,23 @@ fn get_process_rss_bytes() -> Option<u64> {
 }
 
 
-/// Constant-time string comparison to prevent timing side-channel attacks on tokens.
+/// Constant-time string comparison using `subtle::ConstantTimeEq` to prevent timing side-channel attacks.
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    use subtle::ConstantTimeEq;
     let a_bytes = a.as_bytes();
     let b_bytes = b.as_bytes();
     if a_bytes.len() != b_bytes.len() {
         return false;
     }
-    let mut diff: u8 = 0;
-    for (x, y) in a_bytes.iter().zip(b_bytes.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    bool::from(a_bytes.ct_eq(b_bytes))
 }
 
 fn check_token_match(
     headers: &hyper::HeaderMap,
-    query_string: Option<&str>,
+    _query_string: Option<&str>,
     expected: &str,
     header_names: &[&str],
-    query_keys: &[&str],
+    _query_keys: &[&str],
 ) -> bool {
     let expected_trimmed = expected.trim();
     if let Some(auth) = headers.get(hyper::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
@@ -110,16 +107,6 @@ fn check_token_match(
         if let Some(val) = headers.get(*header_name).and_then(|v| v.to_str().ok()) {
             if constant_time_eq(val.trim(), expected_trimmed) {
                 return true;
-            }
-        }
-    }
-
-    if let Some(query) = query_string {
-        for param in query.split('&') {
-            if let Some((k, v)) = param.split_once('=') {
-                if query_keys.contains(&k) && constant_time_eq(v.trim(), expected_trimmed) {
-                    return true;
-                }
             }
         }
     }
@@ -140,8 +127,8 @@ pub fn is_admin_authorized(headers: &hyper::HeaderMap, query_string: Option<&str
     let expected = match expected_token {
         Some(t) => t,
         None => {
-            log::warn!("Admin operation authorized without configured token (set FLUX_ADMIN_TOKEN for authenticated control plane)");
-            return true;
+            log::warn!("Rejected admin operation: FLUX_ADMIN_TOKEN is not configured (fail-closed)");
+            return false;
         }
     };
 
@@ -150,7 +137,7 @@ pub fn is_admin_authorized(headers: &hyper::HeaderMap, query_string: Option<&str
         query_string,
         &expected,
         &["x-flux-admin-token", "x-admin-token", "x-deploy-token"],
-        &["token", "admin_token"],
+        &[],
     )
 }
 
@@ -172,8 +159,8 @@ pub fn is_deployer_authorized(headers: &hyper::HeaderMap, query_string: Option<&
     let expected = match expected_token {
         Some(t) => t,
         None => {
-            log::warn!("Deployer write operation authorized without configured token (set SPECTRA_DEPLOY_TOKEN or FLUX_DEPLOY_TOKEN in production)");
-            return true;
+            log::warn!("Rejected deployer operation: SPECTRA_DEPLOY_TOKEN / FLUX_DEPLOY_TOKEN is not configured (fail-closed)");
+            return false;
         }
     };
 
@@ -182,7 +169,7 @@ pub fn is_deployer_authorized(headers: &hyper::HeaderMap, query_string: Option<&
         query_string,
         &expected,
         &["x-spectra-deploy-key", "x-deploy-token", "x-flux-admin-token", "x-admin-token"],
-        &["token", "deploy_token"],
+        &[],
     )
 }
 

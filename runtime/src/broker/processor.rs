@@ -765,10 +765,10 @@ impl EventProcessor {
                 })),
                 output_preview: Some(serde_json::json!({
                     "status": "minted",
-                    "token": token,
-                    "code": code,
+                    "token": "[REDACTED]",
+                    "code": "[REDACTED]",
                     "appName": branding.app_name,
-                    "verify_url": verify_url
+                    "verify_url": "[REDACTED]"
                 })),
                 error: mail_err.clone(),
                 host_calls,
@@ -777,9 +777,8 @@ impl EventProcessor {
             self.telemetry.record_log(
                 if mail_err.is_none() { "INFO" } else { "WARN" },
                 &format!(
-                    "Minted magic link token for {} in storage (token: {}, provider: {:?}, status: {})",
+                    "Minted magic link token for {} in storage (provider: {:?}, status: {})",
                     email,
-                    token,
                     mailer_cfg.provider,
                     if let Some(e) = mail_err { format!("mail_failed: {}", e) } else { "mail_dispatched".to_string() }
                 ),

@@ -589,6 +589,15 @@ where
     {
         let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
         if parts.len() == 4 && parts[1] == "users" && parts[3] == "roles" {
+            if !handlers::admin::is_admin_authorized(req.headers(), query_string.as_deref()) {
+                return Ok(Response::builder()
+                    .status(hyper::StatusCode::UNAUTHORIZED)
+                    .header("content-type", "application/json")
+                    .body(Full::new(bytes::Bytes::from(
+                        r#"{"error":"UNAUTHORIZED","message":"Admin authentication required"}"#,
+                    )))
+                    .unwrap_or_else(|_| Response::new(Full::new(bytes::Bytes::new()))));
+            }
             let app_id = parts[0];
             let user_id = parts[2];
             let host_ref = deployer.as_ref().map(|d| d.wasm_host());
@@ -1254,10 +1263,14 @@ mod tests {
         assert_eq!(json["external_deploy_enabled"], true);
         assert_eq!(json["dev_upload_enabled"], true);
 
-        // 2. POST /admin/api/v1/security/lockdown
+        // 2. POST /admin/api/v1/security/lockdown (requires admin token - fail closed)
+        unsafe {
+            std::env::set_var("FLUX_ADMIN_TOKEN", "phase1-test-admin-token");
+        }
         let req = Request::builder()
             .method("POST")
             .uri("/admin/api/v1/security/lockdown")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
         let resp = handle_request(req, router.clone(), telemetry.clone(), dispatcher.clone(), Some(deployer.clone()), None).await.unwrap();
@@ -1319,10 +1332,14 @@ mod tests {
             )"#,
         ).unwrap();
 
-        // Upload using mount_path and auto_activate=true query params (matching CLI behavior)
+        // Upload using mount_path and auto_activate=true query params (requires deploy/admin token)
+        unsafe {
+            std::env::set_var("FLUX_ADMIN_TOKEN", "phase1-test-admin-token");
+        }
         let req = Request::builder()
             .method("POST")
             .uri("/_flux/deployer/upload?name=test-upload-cell&mount_path=/custom/api&auto_activate=true")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::from(wasm_bytes)))
             .unwrap();
 
@@ -1617,9 +1634,13 @@ mod tests {
         let config_summary = Arc::new(cfg.to_sanitized_json("test-config.toml"));
 
         // Test GET /admin/api/v1/config
+        unsafe {
+            std::env::set_var("FLUX_ADMIN_TOKEN", "phase1-test-admin-token");
+        }
         let req = Request::builder()
             .method("GET")
             .uri("/admin/api/v1/config")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
 
@@ -1707,9 +1728,13 @@ mod tests {
         let dynamic_state = Arc::new(arc_swap::ArcSwap::new(Arc::new(initial_state)));
 
         // 1. Test GET /admin/api/v1/config with dynamic state
+        unsafe {
+            std::env::set_var("FLUX_ADMIN_TOKEN", "phase1-test-admin-token");
+        }
         let req = Request::builder()
             .method("GET")
             .uri("/admin/api/v1/config")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
 
@@ -1806,6 +1831,7 @@ mod tests {
             .method("POST")
             .uri("/admin/api/v1/config")
             .header("Content-Type", "application/json")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::from(
                 serde_json::json!({ "content": valid_candidate, "reload": true }).to_string()
             )))
@@ -1843,6 +1869,7 @@ mod tests {
         let reload_req = Request::builder()
             .method("POST")
             .uri("/admin/api/v1/config/reload")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
 
@@ -1896,9 +1923,13 @@ mod tests {
             should_fail: false,
         });
 
+        unsafe {
+            std::env::set_var("FLUX_ADMIN_TOKEN", "phase1-test-admin-token");
+        }
         let req = Request::builder()
             .method("GET")
             .uri("/_flux/debug/diagnostics")
+            .header("authorization", "Bearer phase1-test-admin-token")
             .body(Full::new(bytes::Bytes::new()))
             .unwrap();
 
