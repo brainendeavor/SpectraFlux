@@ -127,23 +127,23 @@ impl DomainTraceStorage {
 
         // Update in-memory fast lookup cache
         {
-            let mut recent = self.in_memory_recent.write().unwrap();
+            let mut recent = self.in_memory_recent.write().unwrap_or_else(|e| e.into_inner());
             recent.retain(|r| r.command_id != trace.command_id);
             recent.push_front(summary.clone());
             while recent.len() > self.max_recent {
                 let popped = recent.pop_back();
                 if let Some(p) = popped {
-                    let mut traces = self.in_memory_traces.write().unwrap();
+                    let mut traces = self.in_memory_traces.write().unwrap_or_else(|e| e.into_inner());
                     traces.remove(&p.command_id);
                 }
             }
-            let mut traces = self.in_memory_traces.write().unwrap();
+            let mut traces = self.in_memory_traces.write().unwrap_or_else(|e| e.into_inner());
             traces.insert(trace.command_id.clone(), trace.clone());
         }
 
         // Persist recent index to FluxStorage
         let recent_vec: Vec<RecentTraceSummary> = {
-            self.in_memory_recent.read().unwrap().iter().cloned().collect()
+            self.in_memory_recent.read().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
         };
         if let Ok(idx_json) = serde_json::to_string(&recent_vec) {
             let _ = self.storage.set("traces:recent_index", &idx_json, 86400).await;
@@ -155,7 +155,7 @@ impl DomainTraceStorage {
     pub async fn get_trace(&self, command_id: &str) -> Result<Option<DomainOperationTrace>> {
         // Fast path: in-memory cache
         {
-            let traces = self.in_memory_traces.read().unwrap();
+            let traces = self.in_memory_traces.read().unwrap_or_else(|e| e.into_inner());
             if let Some(t) = traces.get(command_id) {
                 return Ok(Some(t.clone()));
             }
@@ -165,7 +165,7 @@ impl DomainTraceStorage {
         let key = format!("trace:{}", command_id);
         if let Some(raw_json) = self.storage.get(&key).await? {
             if let Ok(trace) = serde_json::from_str::<DomainOperationTrace>(&raw_json) {
-                let mut traces = self.in_memory_traces.write().unwrap();
+                let mut traces = self.in_memory_traces.write().unwrap_or_else(|e| e.into_inner());
                 traces.insert(command_id.to_string(), trace.clone());
                 return Ok(Some(trace));
             }
@@ -177,7 +177,7 @@ impl DomainTraceStorage {
     pub async fn list_recent_traces(&self, limit: usize) -> Result<Vec<RecentTraceSummary>> {
         // Fast path: in-memory list if populated
         let in_mem: Vec<RecentTraceSummary> = {
-            let recent = self.in_memory_recent.read().unwrap();
+            let recent = self.in_memory_recent.read().unwrap_or_else(|e| e.into_inner());
             recent.iter().take(limit).cloned().collect()
         };
         if !in_mem.is_empty() {
@@ -187,7 +187,7 @@ impl DomainTraceStorage {
         // Fallback: load index from storage
         if let Some(raw_json) = self.storage.get("traces:recent_index").await? {
             if let Ok(list) = serde_json::from_str::<Vec<RecentTraceSummary>>(&raw_json) {
-                let mut recent = self.in_memory_recent.write().unwrap();
+                let mut recent = self.in_memory_recent.write().unwrap_or_else(|e| e.into_inner());
                 *recent = list.clone().into();
                 return Ok(list.into_iter().take(limit).collect());
             }

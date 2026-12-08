@@ -323,7 +323,7 @@ impl FluxcellDeployer {
 
         // 4. Check for route collisions in active router
         {
-            let router_lock = self.router.read().unwrap();
+            let router_lock = self.router.read().unwrap_or_else(|e| e.into_inner());
             let clean_mount = crate::http::clean_path_prefix(mount_path);
             for r in &meta.routes {
                 let clean_rel = crate::http::clean_path_suffix(&r.relative_path);
@@ -453,7 +453,7 @@ impl FluxcellDeployer {
         self.wasm_host.register_wasm_bytes(&record.name, bytes, wasm_cfg)?;
 
         // Atomically update FluxRouter
-        let mut router_lock = self.router.write().unwrap();
+        let mut router_lock = self.router.write().unwrap_or_else(|e| e.into_inner());
         // Remove existing routes if updating an existing cell
         router_lock.unregister_fluxcell_routes(&record.name);
         router_lock.register_fluxcell_routes(&record.name, &record.mount_path, &record.routes)?;
@@ -463,7 +463,7 @@ impl FluxcellDeployer {
     /// Unmounts and removes a fluxcell completely.
     pub fn remove(&self, name: &str) -> Result<()> {
         // 1. Unmount routes
-        self.router.write().unwrap().unregister_fluxcell_routes(name);
+        self.router.write().unwrap_or_else(|e| e.into_inner()).unregister_fluxcell_routes(name);
         // 2. Unload from WASM host
         self.wasm_host.unregister_fluxcell(name);
         // 3. Remove record and file from disk

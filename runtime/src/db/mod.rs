@@ -266,10 +266,12 @@ impl Drop for PostgresTx {
     fn drop(&mut self) {
         if !self.committed {
             if let Some(client) = self.client.take() {
-                // Connection was dropped without explicit commit: issue asynchronous rollback
-                tokio::spawn(async move {
-                    let _ = client.execute("ROLLBACK", &[]).await;
-                });
+                // Guard with Handle::try_current() so dropping outside a Tokio runtime never panics
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let _ = client.execute("ROLLBACK", &[]).await;
+                    });
+                }
             }
         }
     }

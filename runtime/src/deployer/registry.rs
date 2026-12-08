@@ -106,8 +106,8 @@ impl DeployerRegistry {
 
     pub fn save_to_disk(&self) -> Result<()> {
         let manifest = ManifestFile {
-            fluxcells: self.records.read().unwrap().clone(),
-            history: self.history.read().unwrap().clone(),
+            fluxcells: self.records.read().unwrap_or_else(|e| e.into_inner()).clone(),
+            history: self.history.read().unwrap_or_else(|e| e.into_inner()).clone(),
         };
 
         let json_bytes = serde_json::to_vec_pretty(&manifest)
@@ -119,19 +119,19 @@ impl DeployerRegistry {
 
     pub fn upsert_record(&self, record: FluxcellRecord) -> Result<()> {
         {
-            let mut lock = self.records.write().unwrap();
+            let mut lock = self.records.write().unwrap_or_else(|e| e.into_inner());
             lock.insert(record.name.clone(), record);
         }
         self.save_to_disk()
     }
 
     pub fn get_record(&self, name: &str) -> Option<FluxcellRecord> {
-        self.records.read().unwrap().get(name).cloned()
+        self.records.read().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
     }
 
     pub fn remove_record(&self, name: &str) -> Result<Option<FluxcellRecord>> {
         let removed = {
-            let mut lock = self.records.write().unwrap();
+            let mut lock = self.records.write().unwrap_or_else(|e| e.into_inner());
             lock.remove(name)
         };
         if removed.is_some() {
@@ -141,7 +141,7 @@ impl DeployerRegistry {
     }
 
     pub fn list_records(&self) -> Vec<FluxcellRecord> {
-        let mut list: Vec<FluxcellRecord> = self.records.read().unwrap().values().cloned().collect();
+        let mut list: Vec<FluxcellRecord> = self.records.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
         list.sort_by(|a, b| a.name.cmp(&b.name));
         list
     }
@@ -162,7 +162,7 @@ impl DeployerRegistry {
         };
 
         {
-            let mut lock = self.history.write().unwrap();
+            let mut lock = self.history.write().unwrap_or_else(|e| e.into_inner());
             lock.push(event);
             if lock.len() > 100 {
                 let excess = lock.len() - 100;
@@ -173,7 +173,7 @@ impl DeployerRegistry {
     }
 
     pub fn get_history(&self, limit: usize) -> Vec<DeploymentAuditEvent> {
-        let lock = self.history.read().unwrap();
+        let lock = self.history.read().unwrap_or_else(|e| e.into_inner());
         lock.iter().rev().take(limit).cloned().collect()
     }
 
