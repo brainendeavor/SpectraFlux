@@ -271,7 +271,20 @@ impl KeyManager {
         signing_cfg: &AuthSigningConfig,
         #[cfg(feature = "postgres")] pg_pool: Option<&Arc<deadpool_postgres::Pool>>,
     ) -> Result<AsymmetricSigningKey> {
-        // 1. Explicit env PEM override takes top precedence
+        // 1. Fast path: check in-memory cache first to avoid re-reading env / re-parsing PEM on every JWT call
+        {
+            let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(list) = guard.get(app_id) {
+                if let Some(active) = list
+                    .iter()
+                    .find(|k| k.status() == "active" && k.alg() == alg)
+                {
+                    return Ok(active.clone());
+                }
+            }
+        }
+
+        // 2. Explicit env PEM override takes top precedence on cache miss
         if let Some(ref env_name) = signing_cfg.private_key_env {
             if let Ok(pem) = std::env::var(env_name) {
                 if !pem.trim().is_empty() {
@@ -288,19 +301,6 @@ impl KeyManager {
                     };
                     self.insert_cached_key(app_id, key.clone());
                     return Ok(key);
-                }
-            }
-        }
-
-        // 2. Check in-memory cache for an active key matching the requested algorithm
-        {
-            let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(list) = guard.get(app_id) {
-                if let Some(active) = list
-                    .iter()
-                    .find(|k| k.status() == "active" && k.alg() == alg)
-                {
-                    return Ok(active.clone());
                 }
             }
         }

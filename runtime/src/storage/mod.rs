@@ -15,6 +15,7 @@ pub trait FluxStorage: Send + Sync {
 #[cfg(feature = "kevy")]
 pub struct KevyStorage {
     store: Arc<kevy_embedded::Store>,
+    incr_lock: tokio::sync::Mutex<()>,
 }
 
 #[cfg(feature = "kevy")]
@@ -25,6 +26,7 @@ impl KevyStorage {
             .map_err(|e| anyhow!("Failed to open kevy-embedded store: {:?}", e))?;
         Ok(Self {
             store: Arc::new(store),
+            incr_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -74,6 +76,7 @@ impl KevyStorage {
 
         Ok(Self {
             store: Arc::new(store),
+            incr_lock: tokio::sync::Mutex::new(()),
         })
     }
 }
@@ -154,6 +157,7 @@ impl FluxStorage for KevyStorage {
                 if args.is_empty() {
                     return Err(anyhow!("INCR requires 1 argument"));
                 }
+                let _guard = self.incr_lock.lock().await;
                 let key = &args[0];
                 let current = self.get(key).await?.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
                 let next = current + 1;
@@ -164,6 +168,7 @@ impl FluxStorage for KevyStorage {
                 if args.len() < 2 {
                     return Err(anyhow!("INCRBY requires 2 arguments"));
                 }
+                let _guard = self.incr_lock.lock().await;
                 let key = &args[0];
                 let delta: i64 = args[1].parse().map_err(|e| anyhow!("Invalid integer for INCRBY: {}", e))?;
                 let current = self.get(key).await?.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);

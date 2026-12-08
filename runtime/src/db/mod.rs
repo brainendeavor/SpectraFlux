@@ -120,6 +120,12 @@ impl PostgresDb {
             _ => !is_private_or_local, // Only public remote databases default to TLS
         };
 
+        let pool_timeouts = deadpool_postgres::Timeouts {
+            wait: Some(std::time::Duration::from_secs(10)),
+            create: Some(std::time::Duration::from_secs(10)),
+            recycle: Some(std::time::Duration::from_secs(5)),
+        };
+
         let pool = if requires_tls {
             let mut root_store = rustls::RootCertStore::empty();
             root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -130,12 +136,16 @@ impl PostgresDb {
             let mgr = deadpool_postgres::Manager::from_config(pg_config, tls, mgr_config);
             deadpool_postgres::Pool::builder(mgr)
                 .max_size(max_connections.max(1))
+                .timeouts(pool_timeouts)
+                .runtime(deadpool_postgres::Runtime::Tokio1)
                 .build()
                 .context("Failed to build PostgreSQL pool with TLS")?
         } else {
             let mgr = deadpool_postgres::Manager::from_config(pg_config, tokio_postgres::NoTls, mgr_config);
             deadpool_postgres::Pool::builder(mgr)
                 .max_size(max_connections.max(1))
+                .timeouts(pool_timeouts)
+                .runtime(deadpool_postgres::Runtime::Tokio1)
                 .build()
                 .context("Failed to build PostgreSQL pool with NoTls")?
         };
