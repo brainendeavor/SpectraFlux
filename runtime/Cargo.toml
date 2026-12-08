@@ -1,6 +1,6 @@
 [package]
 name = "spectra-flux"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 description = "High-velocity streaming execution chassis and Fluxcell harness for SpectraGQL"
 license = "MIT"
@@ -84,7 +84,6 @@ kevy-embedded = { version = "6.3.0", optional = true, default-features = false, 
 # Out-of-the-Box Fluxcells
 fluxcell-authn = { path = "../fluxcells/rust/authn" }
 fluxcell-magic-link = { path = "../fluxcells/rust/magic-link" }
-fluxcell-webhook = { path = "../fluxcells/rust/webhook" }
 
 # PostgreSQL Connection Pooling & Host SQL
 deadpool-postgres = { version = "0.14", optional = true }
