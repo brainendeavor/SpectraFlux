@@ -450,6 +450,9 @@ impl WasmHost {
 
         let limits = StoreLimitsBuilder::new()
             .memory_size(config.max_memory_bytes)
+            .table_elements(10_000)
+            .tables(16)
+            .memories(4)
             .build();
         let host_state = HostState {
             limits,
@@ -841,6 +844,9 @@ impl WasmHost {
                 None => {
                     let limits = StoreLimitsBuilder::new()
                         .memory_size(fluxcell.config.max_memory_bytes)
+                        .table_elements(10_000)
+                        .tables(16)
+                        .memories(4)
                         .build();
                     let host_state = HostState {
                         limits,
@@ -1115,7 +1121,7 @@ impl WasmHost {
                                     roles: resolved_roles.clone(),
                                     permissions: resolved_perms.clone(),
                                 };
-                                let token_jwt = self
+                                let token_jwt = match self
                                     .key_manager
                                     .mint_jwt(
                                         &auth_policy.app_id,
@@ -1125,7 +1131,21 @@ impl WasmHost {
                                         pg_pool.as_ref(),
                                     )
                                     .await
-                                    .unwrap_or_default();
+                                {
+                                    Ok(jwt) => jwt,
+                                    Err(e) => {
+                                        log::error!("Failed to mint JWT during magic-link verification: {:#}", e);
+                                        let err_bytes = serde_json::json!({
+                                            "status": "ERROR",
+                                            "error": "TOKEN_SIGNING_FAILED",
+                                            "message": "Failed to sign authentication token"
+                                        })
+                                        .to_string()
+                                        .into_bytes();
+                                        let headers = vec![("content-type".to_string(), "application/json".to_string())];
+                                        return Ok((500, headers, err_bytes));
+                                    }
+                                };
 
                                 let roles_json = serde_json::to_string(&resolved_roles).unwrap_or_else(|_| "[]".to_string());
                                 // Preload Kevy storage cache for L2 lookups
@@ -1334,6 +1354,9 @@ impl WasmHost {
                 "begin_tx",
                 |mut caller: Caller<'_, HostState>, db_name_ptr: u32, db_name_len: u32| -> u64 {
                     let res: Result<u64> = (|| {
+                        if !caller.data().has_capability("db") {
+                            return Err(anyhow!("Capability 'db' not granted to fluxcell '{}'", caller.data().fluxcell_name));
+                        }
                         let db_name = read_string_from_caller(&mut caller, db_name_ptr, db_name_len)?;
                         let reg = caller
                             .data()
@@ -1554,6 +1577,9 @@ impl WasmHost {
                 |mut caller: Caller<'_, HostState>, step_ptr: u32, step_len: u32| -> u64 {
                     let start = std::time::Instant::now();
                     let (key_captured, res): (Option<String>, Result<Option<String>>) = match (|| {
+                        if !caller.data().has_capability("kv") && !caller.data().has_capability("checkpoint") {
+                            return Err(anyhow!("Capability 'kv'/'checkpoint' not granted to fluxcell '{}'", caller.data().fluxcell_name));
+                        }
                         let step_name = read_string_from_caller(&mut caller, step_ptr, step_len)?;
                         let storage = caller
                             .data()
@@ -1565,7 +1591,12 @@ impl WasmHost {
                             .current_command_id
                             .clone()
                             .unwrap_or_else(|| "default".to_string());
-                        let key = format!("chk:{}:{}", cmd_id, step_name);
+                        let cell_scope = if caller.data().fluxcell_name.is_empty() {
+                            "default"
+                        } else {
+                            caller.data().fluxcell_name.as_str()
+                        };
+                        let key = format!("chk:{}:{}:{}", cell_scope, cmd_id, step_name);
                         let val = run_async(storage.get(&key))?;
                         Ok((key, val))
                     })() {
@@ -1610,6 +1641,9 @@ impl WasmHost {
                  -> u32 {
                     let start = std::time::Instant::now();
                     let (key_captured, res): (Option<String>, Result<bool>) = match (|| {
+                        if !caller.data().has_capability("kv") && !caller.data().has_capability("checkpoint") {
+                            return Err(anyhow!("Capability 'kv'/'checkpoint' not granted to fluxcell '{}'", caller.data().fluxcell_name));
+                        }
                         let step_name = read_string_from_caller(&mut caller, step_ptr, step_len)?;
                         let val_json = read_string_from_caller(&mut caller, val_ptr, val_len)?;
                         let storage = caller
@@ -1622,7 +1656,12 @@ impl WasmHost {
                             .current_command_id
                             .clone()
                             .unwrap_or_else(|| "default".to_string());
-                        let key = format!("chk:{}:{}", cmd_id, step_name);
+                        let cell_scope = if caller.data().fluxcell_name.is_empty() {
+                            "default"
+                        } else {
+                            caller.data().fluxcell_name.as_str()
+                        };
+                        let key = format!("chk:{}:{}:{}", cell_scope, cmd_id, step_name);
                         let ttl = if ttl_seconds == 0 { 86_400 } else { ttl_seconds };
                         let ok = run_async(storage.set(&key, &val_json, ttl))?;
                         Ok((key, ok))
@@ -1815,21 +1854,46 @@ impl WasmHost {
                  -> u64 {
                     let start = std::time::Instant::now();
                     let (cmd_captured, res): (Option<String>, Result<serde_json::Value>) = match (|| {
+                        if !caller.data().has_capability("kv") && !caller.data().has_capability("redis") {
+                            return Err(anyhow!("Capability 'kv'/'redis' not granted to fluxcell '{}'", caller.data().fluxcell_name));
+                        }
                         let cmd = read_string_from_caller(&mut caller, cmd_ptr, cmd_len)?;
+                        let cmd_upper = cmd.trim().to_ascii_uppercase();
+                        const ALLOWED_REDIS_CMDS: &[&str] = &[
+                            "PING", "GET", "SET", "SETEX", "SETNX", "GETDEL", "DEL", "EXISTS",
+                            "EXPIRE", "TTL", "PTTL", "INCR", "INCRBY", "DECR", "DECRBY",
+                            "HGET", "HSET", "HDEL", "HGETALL", "HEXISTS",
+                            "LPUSH", "RPUSH", "LPOP", "RPOP", "LRANGE", "LLEN",
+                            "SADD", "SREM", "SMEMBERS", "SISMEMBER", "SCARD",
+                            "ZADD", "ZREM", "ZRANGE", "ZSCORE", "ZCARD",
+                        ];
+                        if !ALLOWED_REDIS_CMDS.contains(&cmd_upper.as_str()) {
+                            return Err(anyhow!("Redis command '{}' is not permitted for guest fluxcells", cmd_upper));
+                        }
                         let args_json = read_string_from_caller(&mut caller, args_ptr, args_len)?;
-                        let args: Vec<String> = if args_json.trim().is_empty() {
+                        let mut args: Vec<String> = if args_json.trim().is_empty() {
                             Vec::new()
                         } else {
                             serde_json::from_str(&args_json)
                                 .map_err(|e| anyhow!("Invalid JSON array of arguments for redis command: {}", e))?
                         };
+                        // Enforce cross-fluxcell key isolation on fluxcell-storage
+                        if cmd_upper != "PING" && !args.is_empty() {
+                            if cmd_upper == "DEL" || cmd_upper == "EXISTS" {
+                                for arg in &mut args {
+                                    *arg = caller.data().scoped_kv_key(arg);
+                                }
+                            } else {
+                                args[0] = caller.data().scoped_kv_key(&args[0]);
+                            }
+                        }
                         let storage = caller
                             .data()
                             .fluxcell_storage
                             .clone()
                             .ok_or_else(|| anyhow!("No fluxcell storage/redis configured on this chassis"))?;
-                        let val = run_async(storage.execute_cmd(&cmd, &args))?;
-                        Ok((cmd, val))
+                        let val = run_async(storage.execute_cmd(&cmd_upper, &args))?;
+                        Ok((cmd_upper, val))
                     })() {
                         Ok((c, v)) => (Some(c), Ok(v)),
                         Err(e) => (None, Err(e)),
@@ -1867,6 +1931,9 @@ impl WasmHost {
             let start = std::time::Instant::now();
             let mut captured_topic = None;
             let res: Result<()> = (|| {
+                if !caller.data().has_capability("broker") {
+                    return Err(anyhow!("Capability 'broker' not granted to fluxcell '{}'", caller.data().fluxcell_name));
+                }
                 let topic = read_string_from_caller(&mut caller, topic_ptr, topic_len)?;
                 captured_topic = Some(topic.clone());
                 let payload = read_string_from_caller(&mut caller, payload_ptr, payload_len)?;
@@ -1908,6 +1975,9 @@ impl WasmHost {
             let start = std::time::Instant::now();
             let mut captured_target = None;
             let res: Result<()> = (|| {
+                if !caller.data().has_capability("broker") {
+                    return Err(anyhow!("Capability 'broker' not granted to fluxcell '{}'", caller.data().fluxcell_name));
+                }
                 let broker_name = read_string_from_caller(&mut caller, broker_ptr, broker_len)?;
                 let topic = read_string_from_caller(&mut caller, topic_ptr, topic_len)?;
                 captured_target = Some(format!("{}:{}", broker_name, topic));
@@ -1959,6 +2029,9 @@ impl WasmHost {
     fn bind_host_config(&self, linker: &mut Linker<HostState>) -> Result<()> {
         let handler = |mut caller: Caller<'_, HostState>, key_ptr: u32, key_len: u32| -> u64 {
             let res: Result<Option<String>> = (|| {
+                if !caller.data().has_capability("config") {
+                    return Err(anyhow!("Capability 'config' not granted to fluxcell '{}'", caller.data().fluxcell_name));
+                }
                 let key = read_string_from_caller(&mut caller, key_ptr, key_len)?;
                 Ok(caller.data().get_config(&key))
             })();
@@ -2238,6 +2311,9 @@ impl WasmHost {
             let mut captured_method = None;
 
             let res: Result<crate::services::ServiceResponseEnvelope> = (|| {
+                if !caller.data().has_capability("services") {
+                    return Err(anyhow!("Capability 'services' not granted to fluxcell '{}'", caller.data().fluxcell_name));
+                }
                 let req_json = read_string_from_caller(&mut caller, req_ptr, req_len)?;
                 let req: crate::services::ServiceRequestEnvelope = serde_json::from_str(&req_json)
                     .context("Failed to deserialize ServiceRequestEnvelope from guest")?;
@@ -2291,6 +2367,9 @@ impl WasmHost {
 
         let health_handler = |mut caller: Caller<'_, HostState>, name_ptr: u32, name_len: u32| -> u64 {
             let res: Result<crate::services::ServiceHealthReport> = (|| {
+                if !caller.data().has_capability("services") {
+                    return Err(anyhow!("Capability 'services' not granted to fluxcell '{}'", caller.data().fluxcell_name));
+                }
                 let name = read_string_from_caller(&mut caller, name_ptr, name_len)?;
                 let registry = caller
                     .data()
@@ -2321,6 +2400,15 @@ impl WasmHost {
 }
 
 fn read_string_from_caller<T>(caller: &mut Caller<'_, T>, ptr: u32, len: u32) -> Result<String> {
+    const MAX_HOST_STRING_BYTES: usize = 16 * 1024 * 1024; // 16 MB hard cap per host call
+    if (len as usize) > MAX_HOST_STRING_BYTES {
+        return Err(anyhow!(
+            "Host call string length {} exceeds maximum allowed {} bytes",
+            len,
+            MAX_HOST_STRING_BYTES
+        ));
+    }
+
     let memory = caller
         .get_export("memory")
         .and_then(|e| e.into_memory())
@@ -2983,13 +3071,13 @@ mod tests {
         assert_eq!(res1["status"], "first_run");
         assert_eq!(res1["val"], 42);
 
-        // Verify checkpoint was written to storage with command scoping
-        let cached = run_async(storage.get("chk:cmd-001-uuidv7:step1")).unwrap();
+        // Verify checkpoint was written to storage with fluxcell + command scoping
+        let cached = run_async(storage.get("chk:checkpoint-cell:cmd-001-uuidv7:step1")).unwrap();
         assert!(cached.is_some());
         assert_eq!(cached.unwrap(), "{\"status\":\"first_run\",\"val\":42}");
 
         // Modify storage directly to simulate a mutated cache to prove second run is memoized
-        run_async(storage.set("chk:cmd-001-uuidv7:step1", "{\"status\":\"from_cache\",\"cached\":true}", 86400)).unwrap();
+        run_async(storage.set("chk:checkpoint-cell:cmd-001-uuidv7:step1", "{\"status\":\"from_cache\",\"cached\":true}", 86400)).unwrap();
 
         // Second run with SAME command ID: returns from cache!
         let res2 = host.invoke_event("checkpoint-cell", &event_payload_1).unwrap();
@@ -3044,9 +3132,11 @@ mod tests {
 
         let _ = host.invoke_event("tier-cell", &event);
 
-        // Verify internal storage has checkpoint but NOT kv key
-        let chk = run_async(internal_store.get("chk:cmd-tier-test-01:step_auth")).unwrap();
+        // Verify internal storage has fluxcell-namespaced checkpoint but NOT kv key
+        let chk = run_async(internal_store.get("chk:tier-cell:cmd-tier-test-01:step_auth")).unwrap();
         assert_eq!(chk.as_deref(), Some("{\"internal\":true}"));
+        let unnamespaced_chk = run_async(internal_store.get("chk:cmd-tier-test-01:step_auth")).unwrap();
+        assert_eq!(unnamespaced_chk, None, "Un-namespaced checkpoint must not exist");
         let leak_in_internal = run_async(internal_store.get("user_session")).unwrap();
         assert_eq!(leak_in_internal, None, "KV store key must not leak into internal storage");
 
@@ -3055,7 +3145,7 @@ mod tests {
         assert_eq!(kv.as_deref(), Some("user_123_data"));
         let raw_leak = run_async(fluxcell_store.get("user_session")).unwrap();
         assert_eq!(raw_leak, None, "Un-namespaced key must not exist in fluxcell storage");
-        let leak_in_fluxcell = run_async(fluxcell_store.get("chk:cmd-tier-test-01:step_auth")).unwrap();
+        let leak_in_fluxcell = run_async(fluxcell_store.get("chk:tier-cell:cmd-tier-test-01:step_auth")).unwrap();
         assert_eq!(leak_in_fluxcell, None, "Checkpoint must not leak into fluxcell storage");
     }
 }
