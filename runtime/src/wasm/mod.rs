@@ -2453,29 +2453,31 @@ fn write_string_to_caller<T>(caller: &mut Caller<'_, T>, s: &str) -> Result<u64>
     Ok(((ptr as u64) << 32) | (len as u64))
 }
 
+fn fallback_runtime() -> &'static tokio::runtime::Runtime {
+    static FALLBACK_RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    FALLBACK_RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("Failed to initialize fallback Tokio runtime")
+    })
+}
+
 fn run_async<F: std::future::Future<Output = R> + Send, R: Send>(fut: F) -> R {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
             tokio::task::block_in_place(|| handle.block_on(fut))
         } else {
+            // Execute on shared multi-thread fallback runtime instead of spawning a new OS thread + runtime per call
             std::thread::scope(|s| {
-                s.spawn(|| {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .unwrap();
-                    rt.block_on(fut)
-                })
-                .join()
-                .unwrap()
+                s.spawn(|| fallback_runtime().block_on(fut))
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e))
             })
         }
     } else {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(fut)
+        fallback_runtime().block_on(fut)
     }
 }
 

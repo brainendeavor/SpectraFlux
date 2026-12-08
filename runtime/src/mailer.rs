@@ -572,6 +572,14 @@ pub async fn send_transactional_email_with_debug(
     result
 }
 
+/// Shared pooled HTTP client for all transactional email providers (avoids tearing down TLS pools per send).
+static MAILER_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
 /// Mailtrap Sending API / Sandbox Dispatch
 async fn send_via_mailtrap(
     config: &MailerConfig,
@@ -585,10 +593,7 @@ async fn send_via_mailtrap(
         .as_ref()
         .ok_or_else(|| "Missing Mailtrap API token".to_string())?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = &*MAILER_HTTP_CLIENT;
 
     let url = if let Some(inbox_id) = &config.mailtrap_inbox_id {
         format!("https://sandbox.api.mailtrap.io/api/send/{}", inbox_id)
@@ -642,10 +647,7 @@ async fn send_via_resend(
         .as_ref()
         .ok_or_else(|| "Missing Resend API key".to_string())?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = &*MAILER_HTTP_CLIENT;
 
     let from_formatted = format!("{} <{}>", config.from_name, config.from_email);
     let payload = serde_json::json!({
@@ -688,10 +690,7 @@ async fn send_via_postmark(
         .as_ref()
         .ok_or_else(|| "Missing Postmark Server Token".to_string())?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = &*MAILER_HTTP_CLIENT;
 
     let from_formatted = format!("{} <{}>", config.from_name, config.from_email);
     let payload = serde_json::json!({
@@ -735,10 +734,7 @@ async fn send_via_sendgrid(
         .as_ref()
         .ok_or_else(|| "Missing SendGrid API key".to_string())?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = &*MAILER_HTTP_CLIENT;
 
     let payload = serde_json::json!({
         "personalizations": [{

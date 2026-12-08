@@ -210,8 +210,10 @@ impl Drop for Transaction {
     fn drop(&mut self) {
         if !self.committed && !self.rolled_back {
             #[cfg(target_arch = "wasm32")]
-            unsafe {
-                let _ = host_db::rollback_tx(self.id);
+            {
+                // Free the guest memory allocated by the host's rollback JSON response
+                let packed = unsafe { host_db::rollback_tx(self.id) };
+                let _ = parse_host_void_resp(packed);
             }
         }
     }
