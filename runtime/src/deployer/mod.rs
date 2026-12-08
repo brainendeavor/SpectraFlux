@@ -10,6 +10,31 @@ pub use guard::DeployerGuard;
 pub use registry::{DeploymentAuditEvent, DeployerRegistry, FluxcellRecord, FluxcellStatus};
 pub use ssrf_shield::SSRFShield;
 
+/// Validates fluxcell name strictly (`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`) to prevent path traversal.
+pub fn validate_fluxcell_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.len() > 64 {
+        return Err(anyhow!(
+            "Invalid fluxcell name '{}': must be 1..=64 ASCII characters",
+            name
+        ));
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap_or(' ');
+    if !first.is_ascii_alphanumeric() {
+        return Err(anyhow!(
+            "Invalid fluxcell name '{}': must start with an ASCII letter or digit",
+            name
+        ));
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(anyhow!(
+            "Invalid fluxcell name '{}': only ASCII alphanumerics, '-', and '_' are allowed",
+            name
+        ));
+    }
+    Ok(())
+}
+
 pub struct FluxcellDeployer {
     config: crate::config::DeployerConfig,
     guard: Arc<DeployerGuard>,
@@ -84,19 +109,43 @@ impl FluxcellDeployer {
             return Err(anyhow!(err_msg));
         }
 
-        // 1. SSRF and Host Whitelist Validation
-        let validated_url = self.ssrf_shield.validate_url(artifact_url).await.map_err(|e| {
+        validate_fluxcell_name(name).map_err(|e| {
             self.registry.record_audit("REJECT", name, expected_sha256, &e.to_string());
             e
         })?;
 
-        // 2. Fetch artifact stream with size ceiling
-        let mut req_builder = self.http_client.get(validated_url.as_str());
+        // 1. SSRF and Host Whitelist Validation + DNS Pinning
+        let (validated_url, pinned_addrs) = self
+            .ssrf_shield
+            .validate_and_resolve(artifact_url)
+            .await
+            .map_err(|e| {
+                self.registry.record_audit("REJECT", name, expected_sha256, &e.to_string());
+                e
+            })?;
+
+        // 2. Fetch artifact stream using pinned DNS addresses (prevents DNS rebinding TOCTOU)
+        let fetch_client = if !pinned_addrs.is_empty() {
+            if let Some(host) = validated_url.host_str() {
+                reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(15))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .resolve_to_addrs(host, &pinned_addrs)
+                    .build()
+                    .context("Failed to construct pinned-DNS HTTP client")?
+            } else {
+                self.http_client.clone()
+            }
+        } else {
+            self.http_client.clone()
+        };
+
+        let mut req_builder = fetch_client.get(validated_url.as_str());
         if let Some(auth) = auth_header {
             req_builder = req_builder.header("Authorization", auth);
         }
 
-        let resp = req_builder
+        let mut resp = req_builder
             .send()
             .await
             .with_context(|| format!("Failed to connect to artifact URL '{}'", artifact_url))?;
@@ -107,20 +156,22 @@ impl FluxcellDeployer {
             return Err(anyhow!(err_msg));
         }
 
-        let body_bytes = resp
-            .bytes()
+        // Stream chunks with strict memory ceiling to prevent OOM DoS
+        let mut body_bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
             .context("Failed to read artifact body stream")?
-            .to_vec();
-
-        if body_bytes.len() > self.config.max_wasm_size_bytes {
-            let err_msg = format!(
-                "Artifact size {} bytes exceeds max limit {} bytes",
-                body_bytes.len(),
-                self.config.max_wasm_size_bytes
-            );
-            self.registry.record_audit("REJECT", name, expected_sha256, &err_msg);
-            return Err(anyhow!(err_msg));
+        {
+            if body_bytes.len().saturating_add(chunk.len()) > self.config.max_wasm_size_bytes {
+                let err_msg = format!(
+                    "Artifact size exceeds max limit {} bytes",
+                    self.config.max_wasm_size_bytes
+                );
+                self.registry.record_audit("REJECT", name, expected_sha256, &err_msg);
+                return Err(anyhow!(err_msg));
+            }
+            body_bytes.extend_from_slice(&chunk);
         }
 
         // 3. Cryptographic Checksum Pinning
@@ -297,7 +348,11 @@ impl FluxcellDeployer {
             }
         }
 
-        // 5. Save .wasm file to persistent storage directory
+        // 5. Save .wasm file to persistent storage directory (validate name to prevent path traversal)
+        validate_fluxcell_name(name).map_err(|e| {
+            self.registry.record_audit("REJECT", name, sha256, &e.to_string());
+            e
+        })?;
         let short_sha = &sha256[..8.min(sha256.len())];
         let filename = format!("{}-{}.wasm", name, short_sha);
         let target_path = self.registry.storage_dir().join(&filename);

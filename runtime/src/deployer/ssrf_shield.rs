@@ -23,14 +23,29 @@ impl SSRFShield {
 
     /// Validates an artifact URL against scheme, whitelist, and anti-SSRF rules.
     pub async fn validate_url(&self, raw_url: &str) -> Result<reqwest::Url> {
+        let (url, _) = self.validate_and_resolve(raw_url).await?;
+        Ok(url)
+    }
+
+    /// Validates an artifact URL and returns both the parsed URL and pre-validated SocketAddrs
+    /// so the HTTP client can pin the resolved IP(s) and eliminate DNS rebinding (TOCTOU).
+    pub async fn validate_and_resolve(&self, raw_url: &str) -> Result<(reqwest::Url, Vec<std::net::SocketAddr>)> {
         let url = reqwest::Url::parse(raw_url)
             .map_err(|e| anyhow!("Invalid artifact URL format: {}", e))?;
 
         // 1. Scheme Check
-        if self.require_https && url.scheme() != "https" {
+        let scheme = url.scheme();
+        if self.require_https {
+            if scheme != "https" {
+                return Err(anyhow!(
+                    "Insecure scheme '{}': artifact URLs must strictly use https://",
+                    scheme
+                ));
+            }
+        } else if scheme != "https" && scheme != "http" {
             return Err(anyhow!(
-                "Insecure scheme '{}': artifact URLs must strictly use https://",
-                url.scheme()
+                "Unsupported scheme '{}': artifact URLs must use http:// or https://",
+                scheme
             ));
         }
 
@@ -61,32 +76,39 @@ impl SSRFShield {
             ));
         }
 
-        // 3. Anti-SSRF Pre-Connect IP Address Verification
-        if self.block_private_networks {
-            self.verify_no_ssrf_destination(host, url.port().unwrap_or(443)).await?;
-        }
+        // 3. Anti-SSRF Pre-Connect IP Address Verification & DNS Pinning
+        let port = url.port_or_known_default().unwrap_or(443);
+        let pinned = if self.block_private_networks {
+            self.verify_no_ssrf_destination(host, port).await?
+        } else {
+            Vec::new()
+        };
 
-        Ok(url)
+        Ok((url, pinned))
     }
 
-    async fn verify_no_ssrf_destination(&self, host: &str, port: u16) -> Result<()> {
+    async fn verify_no_ssrf_destination(&self, host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>> {
+        // Strip IPv6 brackets (e.g. "[::1]") before IpAddr parsing
+        let bare_host = host.trim_start_matches('[').trim_end_matches(']');
+
         // Direct IP string check
-        if let Ok(ip) = host.parse::<IpAddr>() {
+        if let Ok(ip) = bare_host.parse::<IpAddr>() {
             if is_forbidden_ip(&ip) {
                 return Err(anyhow!(
                     "SSRF Shield: Direct IP destination '{}' is forbidden",
                     ip
                 ));
             }
-            return Ok(());
+            return Ok(vec![std::net::SocketAddr::new(ip, port)]);
         }
 
-        if host.eq_ignore_ascii_case("localhost") {
+        if bare_host.eq_ignore_ascii_case("localhost") {
             return Err(anyhow!("SSRF Shield: 'localhost' destination is forbidden"));
         }
 
         // DNS Pre-Resolution
-        let addr_spec = format!("{}:{}", host, port);
+        let addr_spec = format!("{}:{}", bare_host, port);
+        let mut validated = Vec::new();
         match tokio::net::lookup_host(&addr_spec).await {
             Ok(addrs) => {
                 for socket_addr in addrs {
@@ -98,6 +120,7 @@ impl SSRFShield {
                             ip
                         ));
                     }
+                    validated.push(socket_addr);
                 }
             }
             Err(e) => {
@@ -109,7 +132,14 @@ impl SSRFShield {
             }
         }
 
-        Ok(())
+        if validated.is_empty() {
+            return Err(anyhow!(
+                "SSRF Shield: Host '{}' resolved to no addresses",
+                host
+            ));
+        }
+
+        Ok(validated)
     }
 }
 
@@ -146,27 +176,47 @@ pub fn is_forbidden_ip(ip: &IpAddr) -> bool {
             if octets[0] == 192 && octets[1] == 168 {
                 return true;
             }
-            // Broadcast: 255.255.255.255
-            if v4.is_broadcast() {
+            // Multicast 224.0.0.0/4 & Reserved 240.0.0.0/4 (includes broadcast)
+            if octets[0] >= 224 {
                 return true;
             }
             false
         }
         IpAddr::V6(v6) => {
-            if v6.is_loopback() || v6.is_unspecified() {
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
                 return true;
             }
-            // IPv6 link-local fe80::/10
             let segments = v6.segments();
+            // IPv6 link-local fe80::/10
             if (segments[0] & 0xffc0) == 0xfe80 {
+                return true;
+            }
+            // IPv6 site-local fec0::/10 (deprecated RFC 3879)
+            if (segments[0] & 0xffc0) == 0xfec0 {
                 return true;
             }
             // IPv6 Unique Local Addresses fc00::/7 (RFC 4193, fc00:: - fdff::)
             if (segments[0] & 0xfe00) == 0xfc00 {
                 return true;
             }
-            // IPv4-mapped IPv6
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052)
+            if segments[0] == 0x0064
+                && segments[1] == 0xff9b
+                && segments[2] == 0
+                && segments[3] == 0
+                && segments[4] == 0
+                && segments[5] == 0
+            {
+                let embedded = std::net::Ipv4Addr::new(
+                    (segments[6] >> 8) as u8,
+                    (segments[6] & 0xff) as u8,
+                    (segments[7] >> 8) as u8,
+                    (segments[7] & 0xff) as u8,
+                );
+                return is_forbidden_ip(&IpAddr::V4(embedded));
+            }
+            // IPv4-mapped (::ffff:a.b.c.d) & IPv4-compatible (::a.b.c.d) IPv6
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
                 return is_forbidden_ip(&IpAddr::V4(v4));
             }
             false

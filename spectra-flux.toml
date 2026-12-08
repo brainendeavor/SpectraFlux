@@ -218,7 +218,7 @@ subscriptions = ["webhook.dispatch", "mutation.*"]
 # Manages dynamic deployment, upload, hot-swapping, and staging of fluxcell .wasm
 # modules without container rebuilds or restarts.
 [deployer]
-enabled = true
+enabled = false
 
 # Fluxcell Binary Storage Directory:
 # Local Development default (relative workspace path):
@@ -227,16 +227,15 @@ storage_dir = "./data/fluxcells"
 # Production Persistent Volume (e.g. Railway Persistent Volume mounted at /data):
 # storage_dir = "/data/fluxcells"
 
-# Inbound deployment killswitches:
-external_deploy_enabled = true
-dev_upload_enabled = true
-auto_activate = true
+# Inbound deployment killswitches (fail-safe defaults; opt in explicitly via env or deployment config):
+external_deploy_enabled = false
+dev_upload_enabled = false
+auto_activate = false
 
 # Security & SSRF Protection:
-# In development, set require_https = false and block_private_networks = false.
-# In production, set require_https = true and block_private_networks = true.
-require_https = false
-block_private_networks = false
+# Production defaults enforce HTTPS and block private/metadata networks.
+require_https = true
+block_private_networks = true
 allowed_artifact_hosts = []
 max_wasm_size_bytes = 20971520 # 20 MB
 
