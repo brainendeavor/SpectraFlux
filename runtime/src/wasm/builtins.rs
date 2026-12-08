@@ -277,26 +277,15 @@ impl crate::http::FluxcellHttpDispatcher for WasmHost {
             return Ok((res.0, res.1, res.2, Vec::new()));
         }
 
-        let offload = self.get_fluxcell_offload_strategy(fluxcell_name).unwrap_or(crate::config::OffloadStrategy::BlockingPool);
-
-        let (res, spans) = match offload {
-            crate::config::OffloadStrategy::BlockingPool | crate::config::OffloadStrategy::DedicatedWorker => {
-                let host = self.clone();
-                let name = fluxcell_name.to_string();
-                let rel = relative_path.to_string();
-                let m = method.to_string();
-                let h = headers.clone();
-                let b = body.clone();
-                tokio::task::spawn_blocking(move || {
-                    host.invoke_http_with_spans(&name, &rel, &m, h, b)
-                })
-                .await
-                .map_err(|e| anyhow!("Execution worker thread join error: {}", e))?
-            }
-            crate::config::OffloadStrategy::Inline => {
-                self.invoke_http_with_spans(fluxcell_name, relative_path, method, headers.clone(), body.clone())
-            }
-        };
+        let (res, spans) = self
+            .invoke_http_with_spans_async(
+                fluxcell_name,
+                relative_path,
+                method,
+                headers.clone(),
+                body.clone(),
+            )
+            .await;
 
         match res {
             Ok(r) => Ok((r.0, r.1, r.2, spans)),

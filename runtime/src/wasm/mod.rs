@@ -8,7 +8,7 @@ pub use circuit_breaker::{
     CircuitBreakerConfig, CircuitPermission, CircuitState, WasmCircuitBreaker,
 };
 
-use host_state::{ConcurrencyLimiter, HostState, RegisteredFluxcell};
+use host_state::{HostState, RegisteredFluxcell};
 
 use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
@@ -114,6 +114,7 @@ impl WasmHost {
         pooling.total_core_instances(256);
         pooling.total_memories(256);
         pooling.total_tables(256);
+        pooling.total_stacks(256);
         pooling.max_memory_size(128 * 1024 * 1024); // Supports up to `batch` profile (128 MB)
         pooling.table_elements(10_000);
         config.allocation_strategy(InstanceAllocationStrategy::Pooling(pooling));
@@ -269,7 +270,7 @@ impl WasmHost {
             subscriptions,
             routes,
             migrations,
-            concurrency: ConcurrencyLimiter::new(max_instances),
+            semaphore: Arc::new(tokio::sync::Semaphore::new(max_instances)),
         };
 
         self.fluxcells
@@ -280,6 +281,14 @@ impl WasmHost {
     }
 
     pub fn inspect_guest_metadata(
+        &self,
+        module: &Module,
+        config: &FluxcellWasmConfig,
+    ) -> Result<GuestMetadata> {
+        abi::run_async(self.inspect_guest_metadata_async(module, config))
+    }
+
+    pub async fn inspect_guest_metadata_async(
         &self,
         module: &Module,
         config: &FluxcellWasmConfig,
@@ -315,8 +324,7 @@ impl WasmHost {
         let deadline_ticks = (config.timeout_ms / self.epoch_tick_interval_ms.max(1)).max(10);
         store.set_epoch_deadline(deadline_ticks);
 
-        let linker = self.create_linker()?;
-        let instance = match linker.instantiate(&mut store, module) {
+        let instance = match self.linker.instantiate_async(&mut store, module).await {
             Ok(inst) => inst,
             Err(e) => {
                 log::warn!("inspect_guest_metadata: linker failed to instantiate module: {:#}", e);
@@ -326,8 +334,8 @@ impl WasmHost {
 
         // Query get_subscriptions
         if let Ok(func) = instance.get_typed_func::<(), u64>(&mut store, "get_subscriptions") {
-            if let Ok(packed) = func.call(&mut store, ()) {
-                if let Ok(json_str) = self.read_guest_memory_string(&mut store, &instance, packed) {
+            if let Ok(packed) = func.call_async(&mut store, ()).await {
+                if let Ok(json_str) = self.read_guest_memory_string_async(&mut store, &instance, packed).await {
                     if let Ok(subs) = serde_json::from_str::<Vec<String>>(&json_str) {
                         meta.subscriptions = subs;
                     }
@@ -337,8 +345,8 @@ impl WasmHost {
 
         // Query get_routes
         if let Ok(func) = instance.get_typed_func::<(), u64>(&mut store, "get_routes") {
-            if let Ok(packed) = func.call(&mut store, ()) {
-                if let Ok(json_str) = self.read_guest_memory_string(&mut store, &instance, packed) {
+            if let Ok(packed) = func.call_async(&mut store, ()).await {
+                if let Ok(json_str) = self.read_guest_memory_string_async(&mut store, &instance, packed).await {
                     #[derive(serde::Deserialize)]
                     struct RouteMeta {
                         method: String,
@@ -364,8 +372,8 @@ impl WasmHost {
 
         // Query get_migrations
         if let Ok(func) = instance.get_typed_func::<(), u64>(&mut store, "get_migrations") {
-            if let Ok(packed) = func.call(&mut store, ()) {
-                if let Ok(json_str) = self.read_guest_memory_string(&mut store, &instance, packed) {
+            if let Ok(packed) = func.call_async(&mut store, ()).await {
+                if let Ok(json_str) = self.read_guest_memory_string_async(&mut store, &instance, packed).await {
                     if let Ok(m_list) = serde_json::from_str::<Vec<crate::db::migrations::MigrationSpec>>(&json_str) {
                         meta.migrations = m_list;
                     }
@@ -375,8 +383,8 @@ impl WasmHost {
 
         // Query get_config
         if let Ok(func) = instance.get_typed_func::<(), u64>(&mut store, "get_config") {
-            if let Ok(packed) = func.call(&mut store, ()) {
-                if let Ok(json_str) = self.read_guest_memory_string(&mut store, &instance, packed) {
+            if let Ok(packed) = func.call_async(&mut store, ()).await {
+                if let Ok(json_str) = self.read_guest_memory_string_async(&mut store, &instance, packed).await {
                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
                         if let Some(p) = val.get("profile").and_then(|v| v.as_str()) {
                             meta.profile = Some(p.to_string());
@@ -394,8 +402,8 @@ impl WasmHost {
 
         // Query get_metadata
         if let Ok(func) = instance.get_typed_func::<(), u64>(&mut store, "get_metadata") {
-            if let Ok(packed) = func.call(&mut store, ()) {
-                if let Ok(json_str) = self.read_guest_memory_string(&mut store, &instance, packed) {
+            if let Ok(packed) = func.call_async(&mut store, ()).await {
+                if let Ok(json_str) = self.read_guest_memory_string_async(&mut store, &instance, packed).await {
                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
                         meta.version = val.get("version").and_then(|v| v.as_str()).map(|s| s.to_string());
                         meta.git_hash = val.get("git_hash").and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -417,16 +425,7 @@ impl WasmHost {
         Ok(meta)
     }
 
-    fn query_guest_metadata(
-        &self,
-        module: &Module,
-        config: &FluxcellWasmConfig,
-    ) -> Result<(Vec<String>, Vec<crate::http::RouteDefinition>)> {
-        let meta = self.inspect_guest_metadata(module, config)?;
-        Ok((meta.subscriptions, meta.routes))
-    }
-
-    fn read_guest_memory_string(
+    async fn read_guest_memory_string_async(
         &self,
         store: &mut Store<HostState>,
         instance: &Instance,
@@ -453,7 +452,7 @@ impl WasmHost {
             .map_err(|e| anyhow!("{:#}", e))?;
 
         if let Ok(dealloc_fn) = instance.get_typed_func::<(u32, u32), ()>(&mut *store, "deallocate") {
-            let _ = dealloc_fn.call(&mut *store, (ptr as u32, len as u32));
+            let _ = dealloc_fn.call_async(&mut *store, (ptr as u32, len as u32)).await;
         }
 
         String::from_utf8(bytes).map_err(|e| anyhow!("Invalid UTF-8 from guest: {}", e))
@@ -518,7 +517,7 @@ impl WasmHost {
         self.fluxcells.read().unwrap_or_else(|e| e.into_inner()).get(name).map(|f| f.config.timeout_ms)
     }
 
-    pub fn invoke_http_with_spans(
+    pub async fn invoke_http_with_spans_async(
         &self,
         fluxcell_name: &str,
         relative_path: &str,
@@ -565,8 +564,8 @@ impl WasmHost {
             .and_then(|r| r.timeout_ms);
         let effective_timeout = route_timeout.unwrap_or(fluxcell.config.timeout_ms);
 
-        // 4. Execution with epoch timeout
-        match self.invoke_guest_json(&fluxcell, "handle_http", &req_json, effective_timeout) {
+        // 4. Native async Wasmtime execution with epoch timeout
+        match self.invoke_guest_json_async(&fluxcell, "handle_http", &req_json, effective_timeout).await {
             (Ok(resp_json), spans) => {
                 fluxcell.circuit_breaker.record_success();
                 let status = resp_json.get("status").and_then(|s| s.as_u64()).unwrap_or(200) as u16;
@@ -591,6 +590,17 @@ impl WasmHost {
                 (Err(e), spans)
             }
         }
+    }
+
+    pub fn invoke_http_with_spans(
+        &self,
+        fluxcell_name: &str,
+        relative_path: &str,
+        method: &str,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> (Result<(u16, Vec<(String, String)>, Vec<u8>)>, Vec<crate::telemetry::HostCallSpan>) {
+        abi::run_async(self.invoke_http_with_spans_async(fluxcell_name, relative_path, method, headers, body))
     }
 
     pub fn invoke_http(
@@ -619,7 +629,7 @@ impl WasmHost {
         matching
     }
 
-    pub fn invoke_event_with_spans(
+    pub async fn invoke_event_with_spans_async(
         &self,
         fluxcell_name: &str,
         event_payload: &serde_json::Value,
@@ -643,13 +653,15 @@ impl WasmHost {
             CircuitPermission::Allow | CircuitPermission::Probe => {}
         }
 
-        // 2. Execution with epoch timeout
-        let (res, spans) = self.invoke_guest_json(
-            &fluxcell,
-            "handle_event",
-            event_payload,
-            fluxcell.config.timeout_ms,
-        );
+        // 2. Native async Wasmtime execution with epoch timeout
+        let (res, spans) = self
+            .invoke_guest_json_async(
+                &fluxcell,
+                "handle_event",
+                event_payload,
+                fluxcell.config.timeout_ms,
+            )
+            .await;
 
         match &res {
             Ok(_) => fluxcell.circuit_breaker.record_success(),
@@ -657,6 +669,14 @@ impl WasmHost {
         }
 
         (res, spans)
+    }
+
+    pub fn invoke_event_with_spans(
+        &self,
+        fluxcell_name: &str,
+        event_payload: &serde_json::Value,
+    ) -> (Result<serde_json::Value>, Vec<crate::telemetry::HostCallSpan>) {
+        abi::run_async(self.invoke_event_with_spans_async(fluxcell_name, event_payload))
     }
 
     pub fn invoke_event(
@@ -668,15 +688,23 @@ impl WasmHost {
         res
     }
 
-    fn invoke_guest_json(
+    async fn invoke_guest_json_async(
         &self,
         fluxcell: &RegisteredFluxcell,
         function_name: &str,
         input: &serde_json::Value,
         timeout_ms: u64,
     ) -> (Result<serde_json::Value>, Vec<crate::telemetry::HostCallSpan>) {
-        // Enforce hard max_instances concurrency cap for this fluxcell
-        let _permit = fluxcell.concurrency.acquire();
+        // Enforce hard max_instances concurrency cap asynchronously (zero OS thread blocking)
+        let _permit = match fluxcell.semaphore.clone().acquire_owned().await {
+            Ok(p) => p,
+            Err(_) => {
+                return (
+                    Err(anyhow!("Fluxcell '{}' concurrency semaphore closed", fluxcell.name)),
+                    Vec::new(),
+                );
+            }
+        };
 
         // Extract command/event id from input for checkpoint scoping
         let cmd_id = input
@@ -718,8 +746,8 @@ impl WasmHost {
         let deadline_ticks = (timeout_ms / self.epoch_tick_interval_ms.max(1)).max(10);
         store.set_epoch_deadline(deadline_ticks);
 
-        // Fresh pooled instantiation from pre-linked InstancePre (zero dirty state leakage, zero pinned RAM)
-        let instance = match fluxcell.instance_pre.instantiate(&mut store) {
+        // Fresh pooled async instantiation from pre-linked InstancePre (zero dirty state leakage, zero pinned RAM)
+        let instance = match fluxcell.instance_pre.instantiate_async(&mut store).await {
             Ok(inst) => inst,
             Err(e) => {
                 return (
@@ -729,7 +757,7 @@ impl WasmHost {
             }
         };
 
-        let res = (|| -> Result<serde_json::Value> {
+        let res = async {
             let memory = instance
                 .get_memory(&mut store, "memory")
                 .ok_or_else(|| anyhow!("WASM module does not export 'memory'"))?;
@@ -752,11 +780,19 @@ impl WasmHost {
             let input_bytes = serde_json::to_vec(input)?;
             let input_len = input_bytes.len() as u32;
 
-            let input_ptr = alloc_fn.call(&mut store, input_len).map_err(|e| anyhow!("{:#}", e))?;
-            memory.write(&mut store, input_ptr as usize, &input_bytes).map_err(|e| anyhow!("{:#}", e))?;
+            let input_ptr = alloc_fn
+                .call_async(&mut store, input_len)
+                .await
+                .map_err(|e| anyhow!("{:#}", e))?;
+            memory
+                .write(&mut store, input_ptr as usize, &input_bytes)
+                .map_err(|e| anyhow!("{:#}", e))?;
 
-            let packed_res = handler_fn.call(&mut store, (input_ptr, input_len)).map_err(|e| anyhow!("{:#}", e))?;
-            let _ = dealloc_fn.call(&mut store, (input_ptr, input_len));
+            let packed_res = handler_fn
+                .call_async(&mut store, (input_ptr, input_len))
+                .await
+                .map_err(|e| anyhow!("{:#}", e))?;
+            let _ = dealloc_fn.call_async(&mut store, (input_ptr, input_len)).await;
 
             let res_ptr = (packed_res >> 32) as usize;
             let res_len = (packed_res & 0xFFFF_FFFF) as usize;
@@ -773,14 +809,20 @@ impl WasmHost {
             }
 
             let mut res_bytes = vec![0u8; res_len];
-            memory.read(&store, res_ptr, &mut res_bytes).map_err(|e| anyhow!("{:#}", e))?;
-            let _ = dealloc_fn.call(&mut store, (res_ptr as u32, res_len as u32));
+            memory
+                .read(&store, res_ptr, &mut res_bytes)
+                .map_err(|e| anyhow!("{:#}", e))?;
+            let _ = dealloc_fn
+                .call_async(&mut store, (res_ptr as u32, res_len as u32))
+                .await;
 
-            serde_json::from_slice(&res_bytes).map_err(|e| anyhow!("Failed to parse guest JSON: {}", e))
-        })();
+            serde_json::from_slice(&res_bytes)
+                .map_err(|e| anyhow!("Failed to parse guest JSON: {}", e))
+        }
+        .await;
 
         let spans = std::mem::take(&mut store.data_mut().active_host_spans);
-        // Store drops here, immediately returning the pooled memory/table slot cleanly to Wasmtime
+        // Store drops here, immediately returning the pooled memory/table/stack slot cleanly to Wasmtime
         (res, spans)
     }
 }

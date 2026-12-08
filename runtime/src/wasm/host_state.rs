@@ -1,44 +1,8 @@
 use super::{FluxcellWasmConfig, WasmCircuitBreaker};
 use std::collections::HashMap;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 use wasmtime::{InstancePre, Module, StoreLimits};
-
-/// Lightweight synchronous semaphore enforcing hard `max_instances` concurrency bounds
-/// across both Tokio blocking threads and synchronous callers (zero runtime dependency).
-pub(in crate::wasm) struct ConcurrencyLimiter {
-    state: std::sync::Mutex<usize>,
-    cvar: std::sync::Condvar,
-}
-
-pub(in crate::wasm) struct ConcurrencyPermit<'a> {
-    limiter: &'a ConcurrencyLimiter,
-}
-
-impl ConcurrencyLimiter {
-    pub(in crate::wasm) fn new(max_permits: usize) -> Self {
-        Self {
-            state: std::sync::Mutex::new(max_permits.max(1)),
-            cvar: std::sync::Condvar::new(),
-        }
-    }
-
-    pub(in crate::wasm) fn acquire(&self) -> ConcurrencyPermit<'_> {
-        let mut avail = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while *avail == 0 {
-            avail = self.cvar.wait(avail).unwrap_or_else(|e| e.into_inner());
-        }
-        *avail -= 1;
-        ConcurrencyPermit { limiter: self }
-    }
-}
-
-impl Drop for ConcurrencyPermit<'_> {
-    fn drop(&mut self) {
-        let mut avail = self.limiter.state.lock().unwrap_or_else(|e| e.into_inner());
-        *avail += 1;
-        self.limiter.cvar.notify_one();
-    }
-}
 
 pub(in crate::wasm) struct RegisteredFluxcell {
     #[allow(dead_code)]
@@ -51,7 +15,7 @@ pub(in crate::wasm) struct RegisteredFluxcell {
     pub(in crate::wasm) subscriptions: Vec<String>,
     pub(in crate::wasm) routes: Vec<crate::http::RouteDefinition>,
     pub(in crate::wasm) migrations: Vec<crate::db::migrations::MigrationSpec>,
-    pub(in crate::wasm) concurrency: ConcurrencyLimiter,
+    pub(in crate::wasm) semaphore: Arc<Semaphore>,
 }
 
 pub(in crate::wasm) struct HostState {

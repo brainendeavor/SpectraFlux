@@ -257,27 +257,12 @@ impl EventProcessor {
                 let topic = msg.topic.clone();
                 let cell = cell_name.clone();
 
-                let offload = wasm_exec
-                    .get_fluxcell_offload_strategy(&cell)
-                    .unwrap_or_default();
-
                 let step_start = std::time::Instant::now();
                 let step_start_iso = chrono::Utc::now().to_rfc3339();
 
-                let (res, host_calls) = match offload {
-                    crate::config::OffloadStrategy::BlockingPool
-                    | crate::config::OffloadStrategy::DedicatedWorker => {
-                        let payload_clone = payload_val.clone();
-                        tokio::task::spawn_blocking(move || {
-                            wasm_exec.invoke_event_with_spans(&cell, &payload_clone)
-                        })
-                        .await
-                        .unwrap_or_else(|e| (Err(anyhow::anyhow!("Join error: {}", e)), Vec::new()))
-                    }
-                    crate::config::OffloadStrategy::Inline => {
-                        wasm_exec.invoke_event_with_spans(&cell, &payload_val)
-                    }
-                };
+                let (res, host_calls) = wasm_exec
+                    .invoke_event_with_spans_async(&cell, &payload_val)
+                    .await;
 
                 let step_duration_ms = step_start.elapsed().as_secs_f64() * 1000.0;
 

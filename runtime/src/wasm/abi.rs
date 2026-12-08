@@ -29,7 +29,10 @@ pub(in crate::wasm) fn read_string_from_caller<T>(caller: &mut Caller<'_, T>, pt
     String::from_utf8(buf).map_err(|e| anyhow!("Invalid UTF-8 from guest memory: {}", e))
 }
 
-pub(in crate::wasm) fn write_string_to_caller<T>(caller: &mut Caller<'_, T>, s: &str) -> Result<u64> {
+pub(in crate::wasm) async fn write_string_to_caller_async<T: Send>(
+    caller: &mut Caller<'_, T>,
+    s: &str,
+) -> Result<u64> {
     let bytes = s.as_bytes();
     let len = bytes.len() as u32;
 
@@ -41,7 +44,8 @@ pub(in crate::wasm) fn write_string_to_caller<T>(caller: &mut Caller<'_, T>, s: 
         .map_err(|e| anyhow!("{:#}", e))?;
 
     let ptr = alloc_fn
-        .call(&mut *caller, len)
+        .call_async(&mut *caller, len)
+        .await
         .map_err(|e| anyhow!("{:#}", e))?;
 
     let memory = caller
