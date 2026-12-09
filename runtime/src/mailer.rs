@@ -384,7 +384,10 @@ impl MailerRegistry {
             }
         }
         if let Some(k) = &section.api_key {
-            base.api_key = Some(k.clone());
+            let trimmed = k.trim();
+            if !trimmed.is_empty() && trimmed != "***REDACTED***" {
+                base.api_key = Some(trimmed.to_string());
+            }
         }
         if let Some(e) = &section.from_email {
             base.from_email = e.clone();
@@ -1007,5 +1010,47 @@ mod tests {
         };
         let smtp_warnings = smtp_stub.diagnose(Some("my_app"));
         assert!(smtp_warnings.iter().any(|w| w.contains("[mailer.apps.my_app]") && w.contains("simulated relay stub")));
+    }
+
+    #[test]
+    fn test_mailer_registry_ignores_redacted_toml_key_and_honors_env_override() {
+        let _guard = crate::config::tests::ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            std::env::set_var("FLUX_MAILER_PROVIDER", "resend");
+            std::env::set_var("FLUX_MAILER_API_KEY", "re_live_secret_987654");
+            std::env::set_var("FLUX_MAILER_FROM_EMAIL", "auth@coeval.example");
+        }
+
+        // 1. Direct MailerRegistry::from_config must ignore "***REDACTED***" and empty api_key
+        let section = crate::config::MailerSectionConfig {
+            provider: Some("resend".to_string()),
+            api_key: Some("***REDACTED***".to_string()),
+            ..Default::default()
+        };
+        let registry = MailerRegistry::from_config(&section);
+        assert_eq!(registry.default_config.provider, MailerProvider::Resend);
+        assert_eq!(
+            registry.default_config.api_key.as_deref(),
+            Some("re_live_secret_987654")
+        );
+
+        // 2. FluxConfig::apply_env_overrides must override TOML `provider = "console"` and `api_key = "***REDACTED***"`
+        let mut cfg = crate::config::FluxConfig::default_local();
+        cfg.mailer.provider = Some("console".to_string());
+        cfg.mailer.api_key = Some("***REDACTED***".to_string());
+        cfg.apply_env_overrides();
+        let registry2 = MailerRegistry::from_config(&cfg.mailer);
+        assert_eq!(registry2.default_config.provider, MailerProvider::Resend);
+        assert_eq!(
+            registry2.default_config.api_key.as_deref(),
+            Some("re_live_secret_987654")
+        );
+        assert_eq!(registry2.default_config.from_email, "auth@coeval.example");
+
+        unsafe {
+            std::env::remove_var("FLUX_MAILER_PROVIDER");
+            std::env::remove_var("FLUX_MAILER_API_KEY");
+            std::env::remove_var("FLUX_MAILER_FROM_EMAIL");
+        }
     }
 }

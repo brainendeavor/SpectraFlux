@@ -179,25 +179,30 @@ impl BrokerConsumerAdapter for NatsConsumerAdapter {
 
         use futures_util::StreamExt;
 
-        // Primary path: Durable NATS JetStream Pull Consumer with explicit Ack/Nak
+        // Primary path: Durable NATS JetStream Pull Consumer with explicit Ack/Nak.
+        // Defaults to "mutations" to align with SpectraGQL's JetStream stream.
         let stream_name = std::env::var("FLUX_BROKER_STREAM")
             .or_else(|_| std::env::var("FLUX__BROKER__STREAM"))
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "SPECTRA_MUTATIONS".to_string());
+            .unwrap_or_else(|| "mutations".to_string());
         let durable_name: String = group
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
             .collect();
 
-        let js_stream_res = self
-            .jetstream
-            .get_or_create_stream(async_nats::jetstream::stream::Config {
-                name: stream_name.clone(),
-                subjects: subjects.to_vec(),
-                ..Default::default()
-            })
-            .await;
+        let js_stream_res = match self.jetstream.get_stream(&stream_name).await {
+            Ok(existing) => Ok(existing),
+            Err(_) => {
+                self.jetstream
+                    .get_or_create_stream(async_nats::jetstream::stream::Config {
+                        name: stream_name.clone(),
+                        subjects: subjects.to_vec(),
+                        ..Default::default()
+                    })
+                    .await
+            }
+        };
 
         if let Ok(js_stream) = js_stream_res {
             let consumer_cfg = async_nats::jetstream::consumer::pull::Config {
