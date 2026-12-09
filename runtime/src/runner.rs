@@ -562,10 +562,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                             true,
                         )
                     });
-                    let mut builder = ServerBuilder::new(hyper_util::rt::TokioExecutor::new());
-                    builder
-                        .http1()
-                        .header_read_timeout(std::time::Duration::from_secs(15));
+                    let builder = build_http_server_builder();
                     if let Err(err) = builder.serve_connection(io, service).await {
                         log::debug!("Admin HTTP connection closed: {:?}", err);
                     }
@@ -622,10 +619,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                         )
                     });
 
-                    let mut builder = ServerBuilder::new(hyper_util::rt::TokioExecutor::new());
-                    builder
-                        .http1()
-                        .header_read_timeout(std::time::Duration::from_secs(15));
+                    let builder = build_http_server_builder();
 
                     if let Err(err) = builder.serve_connection(io, service).await {
                         log::debug!("HTTP connection closed: {:?}", err);
@@ -664,4 +658,51 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
 
     log::info!("SpectraFlux Engine shutdown complete.");
     Ok(())
+}
+
+fn build_http_server_builder() -> ServerBuilder<hyper_util::rt::TokioExecutor> {
+    let mut builder = ServerBuilder::new(hyper_util::rt::TokioExecutor::new());
+    builder
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(15));
+    builder
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn test_http1_server_builder_with_header_timeout_serves_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let io = TokioIo::new(stream);
+            let service = hyper::service::service_fn(|_req| async {
+                Ok::<_, std::convert::Infallible>(hyper::Response::new(
+                    http_body_util::Full::new(bytes::Bytes::from_static(b"ok")),
+                ))
+            });
+            build_http_server_builder()
+                .serve_connection(io, service)
+                .await
+                .unwrap();
+        });
+
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = Vec::new();
+        client.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8_lossy(&resp);
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "unexpected response: {}", text);
+        assert!(text.ends_with("ok"), "unexpected body: {}", text);
+        server.await.unwrap();
+    }
 }

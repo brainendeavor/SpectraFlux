@@ -538,6 +538,39 @@ impl EventProcessor {
                 crate::config::AuthConfig::default().resolve_for_app(app_override.as_deref())
             };
 
+            // Guard against replaying stale/expired magic-link requests from NATS JetStream backlog
+            if let Some(age_secs) = extract_event_age_secs(msg, payload_ref) {
+                if age_secs > auth_policy.magic_link_ttl_secs {
+                    let reason = format!(
+                        "Skipped expired magic-link event (age {}s exceeds magic_link_ttl_secs {}s)",
+                        age_secs, auth_policy.magic_link_ttl_secs
+                    );
+                    log::warn!("[auth] {} (topic='{}', app={:?})", reason, msg.topic, app_override);
+                    self.telemetry.record_log("WARN", &reason, None);
+                    let step_duration_ms = step_start.elapsed().as_secs_f64() * 1000.0;
+                    steps.push(FluxcellStepSpan {
+                        fluxcell_name: "magic_link".to_string(),
+                        topic: msg.topic.clone(),
+                        function_name: "mint_magic_token".to_string(),
+                        start_time: step_start_iso,
+                        duration_ms: step_duration_ms,
+                        status: "skipped_expired".to_string(),
+                        input_preview: Some(serde_json::json!({
+                            "app_id": app_override,
+                            "age_secs": age_secs,
+                            "ttl_secs": auth_policy.magic_link_ttl_secs,
+                        })),
+                        output_preview: Some(serde_json::json!({
+                            "status": "skipped_expired",
+                            "reason": reason,
+                        })),
+                        error: None,
+                        host_calls: Vec::new(),
+                    });
+                    return;
+                }
+            }
+
             let email_opt = payload_ref.and_then(|val| {
                 val.pointer("/request/gql/jsonBody/variables/email")
                     .or_else(|| val.pointer("/variables/email"))
@@ -782,6 +815,54 @@ impl EventProcessor {
     }
 }
 
+/// Extracts the age in seconds of a broker event from its CloudEvents `time` / `timestamp` / `createdAt`
+/// or SpectraGQL HLC timestamp (`<epoch_ms>.<logical>` or `<epoch_secs>-<logical>`).
+/// Returns `None` if no valid timestamp is present (or if the event timestamp is in the future).
+fn extract_event_age_secs(msg: &BrokerMessage, payload_ref: Option<&serde_json::Value>) -> Option<u64> {
+    let now_secs = chrono::Utc::now().timestamp();
+    if now_secs <= 0 {
+        return None;
+    }
+
+    // 1. Check RFC 3339 timestamps in CloudEvents header or payload
+    let rfc3339_candidates = [
+        msg.headers.get("ce-time").map(String::as_str),
+        payload_ref.and_then(|v| v.get("time").and_then(|t| t.as_str())),
+        payload_ref.and_then(|v| v.get("timestamp").and_then(|t| t.as_str())),
+        payload_ref.and_then(|v| v.get("createdAt").and_then(|t| t.as_str())),
+        payload_ref.and_then(|v| v.pointer("/request/timestamp").and_then(|t| t.as_str())),
+    ];
+    for candidate in rfc3339_candidates.into_iter().flatten() {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(candidate.trim()) {
+            let diff = now_secs - dt.timestamp();
+            return Some(diff.max(0) as u64);
+        }
+    }
+
+    // 2. Check HLC timestamp (`<epoch_ms>.<logical>`, `<epoch_ms>-<logical>`, or `<epoch_secs>-<logical>`)
+    let hlc_candidates = [
+        msg.cloudevent_hlc(),
+        payload_ref.and_then(|v| v.get("hlc").and_then(|h| h.as_str())),
+        payload_ref.and_then(|v| v.pointer("/request/hlc").and_then(|h| h.as_str())),
+    ];
+    for hlc in hlc_candidates.into_iter().flatten() {
+        let prefix = hlc.trim().split(['.', '-', ':']).next().unwrap_or("");
+        if let Ok(raw_ts) = prefix.parse::<i64>() {
+            let event_secs = if raw_ts > 100_000_000_000 {
+                raw_ts / 1000 // milliseconds
+            } else if raw_ts > 1_000_000_000 {
+                raw_ts // seconds
+            } else {
+                continue;
+            };
+            let diff = now_secs - event_secs;
+            return Some(diff.max(0) as u64);
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,6 +914,35 @@ mod tests {
         assert_eq!(val.pointer("/hlc").unwrap(), "1727993730-0001");
         assert_eq!(val.pointer("/operation").unwrap(), "recordVote");
         assert_eq!(val.pointer("/data/variables/candidateId").unwrap(), "cand-42");
+    }
+
+    #[test]
+    fn test_extract_event_age_secs_detects_stale_rfc3339_and_hlc() {
+        let old_dt = chrono::Utc::now() - chrono::Duration::seconds(3600);
+        let payload_rfc = serde_json::json!({
+            "time": old_dt.to_rfc3339(),
+            "email": "user@example.com"
+        });
+        let msg_rfc = BrokerMessage::new(
+            "id-1".to_string(),
+            "mutation.requestmagiclink".to_string(),
+            serde_json::to_vec(&payload_rfc).unwrap(),
+        );
+        let age = extract_event_age_secs(&msg_rfc, Some(&payload_rfc)).unwrap();
+        assert!(age >= 3595 && age <= 3610, "expected ~3600s age, got {}", age);
+
+        let old_ms = (chrono::Utc::now().timestamp_millis()) - (1800 * 1000);
+        let payload_hlc = serde_json::json!({
+            "hlc": format!("{}.000001", old_ms),
+            "email": "user@example.com"
+        });
+        let msg_hlc = BrokerMessage::new(
+            "id-2".to_string(),
+            "mutation.requestmagiclink".to_string(),
+            serde_json::to_vec(&payload_hlc).unwrap(),
+        );
+        let age_hlc = extract_event_age_secs(&msg_hlc, Some(&payload_hlc)).unwrap();
+        assert!(age_hlc >= 1795 && age_hlc <= 1810, "expected ~1800s age, got {}", age_hlc);
     }
 }
 

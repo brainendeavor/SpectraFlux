@@ -1,6 +1,6 @@
 [package]
 name = "spectra-flux"
-version = "0.4.12"
+version = "0.4.13"
 edition = "2024"
 description = "High-velocity streaming execution chassis and Fluxcell harness for SpectraGQL"
 license = "MIT"
