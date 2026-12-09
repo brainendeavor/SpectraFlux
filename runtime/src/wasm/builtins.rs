@@ -197,7 +197,9 @@ impl WasmHost {
                     let headers = vec![("content-type".to_string(), "application/json".to_string())];
                     return Ok((200, headers, resp_bytes));
                 } else if clean_path == "/.well-known/openid-configuration" || clean_path == "/auth/.well-known/openid-configuration" {
-                    let base_url = std::env::var("FLUX__BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
+                    let base_url = std::env::var("FLUX_BASE_URL")
+                        .or_else(|_| std::env::var("FLUX__BASE_URL"))
+                        .unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
                     let oidc_cfg = fluxcell_magic_link::get_openid_configuration(&base_url);
                     let resp_bytes = serde_json::to_vec(&oidc_cfg).unwrap();
                     let headers = vec![("content-type".to_string(), "application/json".to_string())];

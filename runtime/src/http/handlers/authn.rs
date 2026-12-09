@@ -185,7 +185,9 @@ impl<'a> AuthHost for RuntimeAuthHost<'a> {
     }
 
     fn default_base_url(&self) -> String {
-        std::env::var("FLUX__BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string())
+        std::env::var("FLUX_BASE_URL")
+            .or_else(|_| std::env::var("FLUX__BASE_URL"))
+            .unwrap_or_else(|_| "http://127.0.0.1:8081".to_string())
     }
 
     fn app_branding(&self, app_id: &str) -> EmailBranding {

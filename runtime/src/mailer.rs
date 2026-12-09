@@ -70,13 +70,21 @@ pub fn mask_secret(k: &str) -> String {
 
 impl MailerConfig {
     /// Loads configuration dynamically from 12-factor environment variables
+    /// (`FLUX_MAILER_*` preferred, with backwards-compatible `FLUX__MAILER__*` fallbacks).
     pub fn from_env() -> Self {
-        let provider_str = env::var("FLUX__MAILER__PROVIDER")
+        let provider_str = env::var("FLUX_MAILER_PROVIDER")
+            .or_else(|_| env::var("FLUX__MAILER__PROVIDER"))
             .or_else(|_| env::var("MAILER_PROVIDER"))
             .unwrap_or_else(|_| {
-                if env::var("MAILTRAP_API_TOKEN").is_ok() || env::var("FLUX__MAILER__MAILTRAP_API_TOKEN").is_ok() {
+                if env::var("MAILTRAP_API_TOKEN").is_ok()
+                    || env::var("FLUX_MAILER_MAILTRAP_API_TOKEN").is_ok()
+                    || env::var("FLUX__MAILER__MAILTRAP_API_TOKEN").is_ok()
+                {
                     "mailtrap".to_string()
-                } else if env::var("RESEND_API_KEY").is_ok() || env::var("FLUX__MAILER__RESEND_API_KEY").is_ok() {
+                } else if env::var("RESEND_API_KEY").is_ok()
+                    || env::var("FLUX_MAILER_RESEND_API_KEY").is_ok()
+                    || env::var("FLUX__MAILER__RESEND_API_KEY").is_ok()
+                {
                     "resend".to_string()
                 } else if env::var("POSTMARK_API_TOKEN").is_ok() {
                     "postmark".to_string()
@@ -89,7 +97,12 @@ impl MailerConfig {
 
         let provider = parse_provider(&provider_str).unwrap_or(MailerProvider::Console);
 
-        let api_key = env::var("FLUX__MAILER__API_KEY")
+        let api_key = env::var("FLUX_MAILER_API_KEY")
+            .or_else(|_| env::var("FLUX_MAILER_RESEND_API_KEY"))
+            .or_else(|_| env::var("FLUX_MAILER_MAILTRAP_API_TOKEN"))
+            .or_else(|_| env::var("FLUX_MAILER_POSTMARK_API_TOKEN"))
+            .or_else(|_| env::var("FLUX_MAILER_SENDGRID_API_KEY"))
+            .or_else(|_| env::var("FLUX__MAILER__API_KEY"))
             .or_else(|_| env::var("FLUX__MAILER__RESEND_API_KEY"))
             .or_else(|_| env::var("FLUX__MAILER__MAILTRAP_API_TOKEN"))
             .or_else(|_| env::var("FLUX__MAILER__POSTMARK_API_TOKEN"))
@@ -101,28 +114,35 @@ impl MailerConfig {
             .ok()
             .filter(|s| !s.trim().is_empty());
 
-        let from_email = env::var("FLUX__MAILER__FROM_EMAIL")
+        let from_email = env::var("FLUX_MAILER_FROM_EMAIL")
+            .or_else(|_| env::var("FLUX_MAILER_FROM"))
+            .or_else(|_| env::var("FLUX__MAILER__FROM_EMAIL"))
             .or_else(|_| env::var("FLUX__MAILER__FROM"))
             .or_else(|_| env::var("EMAIL_FROM"))
             .unwrap_or_else(|_| "noreply@example.com".to_string());
 
-        let app_name = env::var("FLUX__MAILER__APP_NAME")
+        let app_name = env::var("FLUX_MAILER_APP_NAME")
+            .or_else(|_| env::var("FLUX__MAILER__APP_NAME"))
             .or_else(|_| env::var("APP_NAME"))
             .unwrap_or_else(|_| "Auth Service".to_string());
 
-        let from_name = env::var("FLUX__MAILER__FROM_NAME")
+        let from_name = env::var("FLUX_MAILER_FROM_NAME")
+            .or_else(|_| env::var("FLUX__MAILER__FROM_NAME"))
             .or_else(|_| env::var("EMAIL_FROM_NAME"))
             .unwrap_or_else(|_| app_name.clone());
 
-        let logo_url = env::var("FLUX__MAILER__LOGO_URL")
+        let logo_url = env::var("FLUX_MAILER_LOGO_URL")
+            .or_else(|_| env::var("FLUX__MAILER__LOGO_URL"))
             .or_else(|_| env::var("APP_LOGO_URL"))
             .ok();
 
-        let accent_color = env::var("FLUX__MAILER__ACCENT_COLOR")
+        let accent_color = env::var("FLUX_MAILER_ACCENT_COLOR")
+            .or_else(|_| env::var("FLUX__MAILER__ACCENT_COLOR"))
             .or_else(|_| env::var("APP_ACCENT_COLOR"))
             .ok();
 
-        let base_url = env::var("FLUX__MAILER__BASE_URL")
+        let base_url = env::var("FLUX_MAILER_BASE_URL")
+            .or_else(|_| env::var("FLUX__MAILER__BASE_URL"))
             .or_else(|_| env::var("APP_BASE_URL"))
             .or_else(|_| env::var("PUBLIC_APP_URL"))
             .or_else(|_| env::var("RAILWAY_PUBLIC_DOMAIN").map(|d| format!("https://{}", d)))
@@ -130,28 +150,34 @@ impl MailerConfig {
             .trim_end_matches('/')
             .to_string();
 
-        let mailtrap_inbox_id = env::var("FLUX__MAILER__MAILTRAP_INBOX_ID")
+        let mailtrap_inbox_id = env::var("FLUX_MAILER_MAILTRAP_INBOX_ID")
+            .or_else(|_| env::var("FLUX__MAILER__MAILTRAP_INBOX_ID"))
             .or_else(|_| env::var("MAILTRAP_INBOX_ID"))
             .ok();
 
-        let smtp_host = env::var("FLUX__MAILER__SMTP_HOST")
+        let smtp_host = env::var("FLUX_MAILER_SMTP_HOST")
+            .or_else(|_| env::var("FLUX__MAILER__SMTP_HOST"))
             .or_else(|_| env::var("SMTP_HOST"))
             .ok();
 
-        let smtp_port = env::var("FLUX__MAILER__SMTP_PORT")
+        let smtp_port = env::var("FLUX_MAILER_SMTP_PORT")
+            .or_else(|_| env::var("FLUX__MAILER__SMTP_PORT"))
             .or_else(|_| env::var("SMTP_PORT"))
             .ok()
             .and_then(|p| p.parse::<u16>().ok());
 
-        let smtp_user = env::var("FLUX__MAILER__SMTP_USER")
+        let smtp_user = env::var("FLUX_MAILER_SMTP_USER")
+            .or_else(|_| env::var("FLUX__MAILER__SMTP_USER"))
             .or_else(|_| env::var("SMTP_USER"))
             .ok();
 
-        let smtp_pass = env::var("FLUX__MAILER__SMTP_PASS")
+        let smtp_pass = env::var("FLUX_MAILER_SMTP_PASS")
+            .or_else(|_| env::var("FLUX__MAILER__SMTP_PASS"))
             .or_else(|_| env::var("SMTP_PASS"))
             .ok();
 
-        let smtp_secure = env::var("FLUX__MAILER__SMTP_SECURE")
+        let smtp_secure = env::var("FLUX_MAILER_SMTP_SECURE")
+            .or_else(|_| env::var("FLUX__MAILER__SMTP_SECURE"))
             .or_else(|_| env::var("SMTP_SECURE"))
             .map(|v| v == "true" || v == "1")
             .unwrap_or(true);
@@ -512,10 +538,13 @@ pub async fn send_transactional_email_with_debug(
             let is_prod = env::var("RAILWAY_ENVIRONMENT").is_ok()
                 || env::var("NODE_ENV").as_deref() == Ok("production")
                 || env::var("ENVIRONMENT").as_deref() == Ok("production");
-            let is_explicit = env::var("FLUX__MAILER__PROVIDER").as_deref() == Ok("console");
+            let is_explicit = env::var("FLUX_MAILER_PROVIDER")
+                .or_else(|_| env::var("FLUX__MAILER__PROVIDER"))
+                .as_deref()
+                == Ok("console");
 
             if is_prod && !is_explicit {
-                let err_msg = "No outbound transactional email provider configured in production! Set FLUX__MAILER__PROVIDER (e.g. 'mailtrap' or 'resend') and your provider API key in Railway environment variables.".to_string();
+                let err_msg = "No outbound transactional email provider configured in production! Set FLUX_MAILER_PROVIDER (e.g. 'mailtrap' or 'resend') and FLUX_MAILER_API_KEY in environment variables.".to_string();
                 log::error!("{}", err_msg);
                 return Err(err_msg);
             }

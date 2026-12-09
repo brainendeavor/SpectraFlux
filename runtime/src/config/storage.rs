@@ -124,12 +124,13 @@ fn default_auto_migrate() -> bool {
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            url: std::env::var("FLUX__DATABASE__URL")
+            url: std::env::var("FLUX_DATABASE_URL")
+                .or_else(|_| std::env::var("FLUX__DATABASE__URL"))
                 .or_else(|_| std::env::var("DATABASE_URL"))
-                .or_else(|_| std::env::var("FLUX_DATABASE_URL"))
                 .ok(),
             max_connections: default_db_max_connections(),
-            auto_migrate: std::env::var("FLUX__DATABASE__AUTO_MIGRATE")
+            auto_migrate: std::env::var("FLUX_DATABASE_AUTO_MIGRATE")
+                .or_else(|_| std::env::var("FLUX__DATABASE__AUTO_MIGRATE"))
                 .map(|v| v != "false" && v != "0")
                 .unwrap_or(true),
         }

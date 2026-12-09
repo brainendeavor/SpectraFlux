@@ -180,7 +180,8 @@ impl BrokerConsumerAdapter for NatsConsumerAdapter {
         use futures_util::StreamExt;
 
         // Primary path: Durable NATS JetStream Pull Consumer with explicit Ack/Nak
-        let stream_name = std::env::var("FLUX__BROKER__STREAM")
+        let stream_name = std::env::var("FLUX_BROKER_STREAM")
+            .or_else(|_| std::env::var("FLUX__BROKER__STREAM"))
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "SPECTRA_MUTATIONS".to_string());
