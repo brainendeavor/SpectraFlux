@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod auth;
 pub mod deployer;
+pub mod env;
 pub mod execution;
 pub mod mailer;
 pub mod services;
@@ -219,124 +220,13 @@ impl FluxConfig {
     }
 
     pub fn load_from_file_with_source(path: &str) -> Result<(Self, String)> {
-        let apply_env_overrides = |cfg: &mut Self| {
-            if let Ok(v) = std::env::var("FLUX_DEPLOYER_ENABLED") {
-                if let Ok(b) = v.parse::<bool>() {
-                    cfg.deployer.enabled = b;
-                }
-            }
-            // Deployer storage_dir (Fluxcells volume path) overrides
-            if let Ok(dir) = std::env::var("FLUX_DEPLOYER_STORAGE_DIR")
-                .or_else(|_| std::env::var("FLUX__DEPLOYER__STORAGE_DIR"))
-                .or_else(|_| std::env::var("FLUX_STORAGE_DIR"))
-                .or_else(|_| std::env::var("FLUXCELLS_DIR"))
-            {
-                if !dir.trim().is_empty() {
-                    cfg.deployer.storage_dir = dir;
-                }
-            }
-            // Standard 12-factor DATABASE_URL fallback (e.g. Railway, Supabase, Neon, Render)
-            // If FLUX__DATABASE__URL was not explicitly set, honor standard DATABASE_URL or FLUX_DATABASE_URL.
-            if std::env::var("FLUX__DATABASE__URL").is_err() {
-                if let Ok(db_url) = std::env::var("DATABASE_URL") {
-                    if !db_url.trim().is_empty() {
-                        cfg.database.url = Some(db_url);
-                    }
-                } else if let Ok(db_url) = std::env::var("FLUX_DATABASE_URL") {
-                    if !db_url.trim().is_empty() {
-                        cfg.database.url = Some(db_url);
-                    }
-                }
-            }
-            // Storage overrides
-            if let Ok(u) = std::env::var("FLUX_INTERNAL_STORAGE_URL").or_else(|_| std::env::var("FLUX__INTERNAL_STORAGE__URL")) {
-                if !u.trim().is_empty() {
-                    cfg.internal_storage.url = u;
-                }
-            }
-            if let Ok(u) = std::env::var("FLUX_FLUXCELL_STORAGE_URL").or_else(|_| std::env::var("FLUX__FLUXCELL_STORAGE__URL")) {
-                if !u.trim().is_empty() {
-                    cfg.fluxcell_storage.url = u;
-                }
-            } else if let Ok(redis_url) = std::env::var("REDIS_URL") {
-                if !redis_url.trim().is_empty() {
-                    cfg.fluxcell_storage.url = redis_url;
-                }
-            } else if let Ok(valkey_url) = std::env::var("VALKEY_URL") {
-                if !valkey_url.trim().is_empty() {
-                    cfg.fluxcell_storage.url = valkey_url;
-                }
-            }
-            // Gateway Admin URL overrides (SPECTRA_ADMIN_URL standard)
-            if let Ok(url) = std::env::var("FLUX_GATEWAY_ADMIN_URL")
-                .or_else(|_| std::env::var("FLUX__GATEWAY_ADMIN_URL"))
-                .or_else(|_| std::env::var("SPECTRA_ADMIN_URL"))
-            {
-                if !url.trim().is_empty() {
-                    cfg.gateway_admin_url = Some(url);
-                }
-            }
-            // Broker overrides
-            if let Ok(m) = std::env::var("FLUX_BROKER_METHOD").or_else(|_| std::env::var("FLUX__BROKER__METHOD")) {
-                if !m.trim().is_empty() {
-                    cfg.broker.method = m;
-                }
-            }
-            if let Ok(a) = std::env::var("FLUX_BROKER_ADDR")
-                .or_else(|_| std::env::var("FLUX__BROKER__ADDR"))
-                .or_else(|_| std::env::var("NATS_URL"))
-            {
-                if !a.trim().is_empty() {
-                    cfg.broker.addr = a;
-                }
-            }
-            // Port and Host overrides
-            if let Ok(p) = std::env::var("FLUX_PORT").or_else(|_| std::env::var("PORT")) {
-                if let Ok(port_num) = p.parse::<u16>() {
-                    cfg.port = port_num;
-                }
-            }
-            if let Ok(h) = std::env::var("FLUX_HOST") {
-                if !h.trim().is_empty() {
-                    cfg.host = h;
-                }
-            }
-            // General purpose shared config overrides: FLUX__CONFIG__<KEY> or FLUX_CONFIG_<KEY>
-            for (k, v) in std::env::vars() {
-                if let Some(rest) = k.strip_prefix("FLUX__CONFIG__").or_else(|| k.strip_prefix("FLUX_CONFIG_")) {
-                    cfg.config.insert(rest.to_lowercase(), v);
-                }
-            }
-            // Auth TTL overrides
-            if let Ok(v) = std::env::var("FLUX__AUTH__MAGIC_LINK_TTL_SECS")
-                .or_else(|_| std::env::var("FLUX_AUTH_MAGIC_LINK_TTL_SECS"))
-            {
-                if let Ok(secs) = v.trim().parse::<u64>() {
-                    if secs > 0 {
-                        cfg.auth.magic_link_ttl_secs = secs;
-                    }
-                }
-            }
-            if let Ok(v) = std::env::var("FLUX__AUTH__SESSION_TTL_SECS")
-                .or_else(|_| std::env::var("FLUX_AUTH_SESSION_TTL_SECS"))
-            {
-                if let Ok(secs) = v.trim().parse::<u64>() {
-                    if secs > 0 {
-                        cfg.auth.session_ttl_secs = secs;
-                    }
-                }
-            }
-            cfg.debug.apply_env_overrides();
-            cfg.sync_storage_tiers();
-        };
-
         if let Some(resolved_path) = Self::resolve_config_path(path) {
             let settings = config::Config::builder()
                 .add_source(config::File::with_name(&resolved_path).format(config::FileFormat::Toml).required(true))
                 .add_source(config::Environment::with_prefix("FLUX").separator("__"))
                 .build()?;
             let mut cfg: Self = settings.try_deserialize()?;
-            apply_env_overrides(&mut cfg);
+            cfg.apply_env_overrides();
             for (k, v) in default_profiles() {
                 cfg.profiles.entry(k).or_insert(v);
             }
@@ -351,7 +241,7 @@ impl FluxConfig {
             let env_cfg: Result<Self, _> = settings.try_deserialize();
             match env_cfg {
                 Ok(mut cfg) => {
-                    apply_env_overrides(&mut cfg);
+                    cfg.apply_env_overrides();
                     for (k, v) in default_profiles() {
                         cfg.profiles.entry(k).or_insert(v);
                     }
@@ -362,7 +252,7 @@ impl FluxConfig {
                 }
                 Err(_) => {
                     let mut cfg = Self::default_local();
-                    apply_env_overrides(&mut cfg);
+                    cfg.apply_env_overrides();
                     Ok((cfg, "built-in default (in-memory)".to_string()))
                 }
             }

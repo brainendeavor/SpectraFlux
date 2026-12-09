@@ -599,11 +599,11 @@ impl KeyManager {
     }
 }
 
-/// Resolves the HS256 signing secret for an app with strict isolation & prod fail-fast:
+/// Resolves the HS256 signing secret for an app with strict isolation & fail-closed behavior:
 /// 1. Explicit `signing_cfg.hs256_secret_env`
-/// 2. Per-app convention `SPECTRA_JWT_SECRET_<SANITIZED_UPPER_APP_ID>` (e.g. `SPECTRA_JWT_SECRET_ACME`)
-/// 3. Global `SPECTRA_JWT_SECRET`
-/// 4. Production fail-fast (returns `Err`); local dev falls back to dev secret.
+/// 2. Per-app convention `FLUX_JWT_SECRET_<APP>` (fallback: `SPECTRA_JWT_SECRET_<APP>`)
+/// 3. Global `FLUX_JWT_SECRET` (fallback: `SPECTRA_JWT_SECRET`)
+/// 4. Fail-closed (returns `Err`; never falls back to a hardcoded secret).
 pub fn resolve_hs256_secret(app_id: &str, signing_cfg: &AuthSigningConfig) -> Result<String> {
     if let Some(ref env_name) = signing_cfg.hs256_secret_env {
         if let Ok(val) = std::env::var(env_name) {
@@ -619,22 +619,26 @@ pub fn resolve_hs256_secret(app_id: &str, signing_cfg: &AuthSigningConfig) -> Re
         .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
         .collect();
     if !clean_app.is_empty() {
-        let per_app_env = format!("SPECTRA_JWT_SECRET_{}", clean_app);
-        if let Ok(val) = std::env::var(&per_app_env) {
+        for prefix in ["FLUX_JWT_SECRET_", "SPECTRA_JWT_SECRET_"] {
+            let per_app_env = format!("{}{}", prefix, clean_app);
+            if let Ok(val) = std::env::var(&per_app_env) {
+                if !val.trim().is_empty() {
+                    return Ok(val);
+                }
+            }
+        }
+    }
+
+    for key in ["FLUX_JWT_SECRET", "SPECTRA_JWT_SECRET"] {
+        if let Ok(val) = std::env::var(key) {
             if !val.trim().is_empty() {
                 return Ok(val);
             }
         }
     }
 
-    if let Ok(val) = std::env::var("SPECTRA_JWT_SECRET") {
-        if !val.trim().is_empty() {
-            return Ok(val);
-        }
-    }
-
     Err(anyhow!(
-        "HS256 signing secret not configured for app '{}' (set SPECTRA_JWT_SECRET_{} or SPECTRA_JWT_SECRET, or use RS256/EdDSA)",
+        "HS256 signing secret not configured for app '{}' (set FLUX_JWT_SECRET_{} or FLUX_JWT_SECRET, or use RS256/EdDSA)",
         if app_id.is_empty() { "default" } else { app_id },
         if clean_app.is_empty() { "DEFAULT" } else { &clean_app }
     ))
