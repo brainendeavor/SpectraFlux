@@ -3,7 +3,7 @@ name = "fluxcell-invoice-mailer"
 version = "0.1.0"
 edition = "2024"
 description = "Canonical reference Fluxcell: asynchronous invoice mailer and webhook dispatcher"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 
 [lib]

@@ -3,7 +3,7 @@ name = "fluxcell-sdk"
 version = "0.1.0"
 edition = "2024"
 description = "Canonical Guest Software Development Kit for SpectraFlux WebAssembly Fluxcells"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 authors = ["SpectraGQL Contributors"]
 
 [lib]

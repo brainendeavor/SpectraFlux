@@ -3,7 +3,7 @@ name = "fluxcell-cli"
 version = "0.1.0"
 edition = "2024"
 description = "CLI tool for scaffolding, compiling, testing, and deploying SpectraGQL Fluxcells"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [lib]
 name = "fluxcell_cli"

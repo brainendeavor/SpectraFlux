@@ -3,7 +3,7 @@ name = "fluxcell-seed-rs"
 version = "0.1.0"
 edition = "2024"
 description = "Canonical barebones Rust starter seed for SpectraFlux WebAssembly Fluxcells"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
