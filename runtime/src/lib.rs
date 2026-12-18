@@ -6,6 +6,7 @@ pub mod config;
 pub mod db;
 pub mod deployer;
 pub mod dynamic_state;
+pub mod error_codes;
 pub mod http;
 pub mod mailer;
 pub mod storage;
