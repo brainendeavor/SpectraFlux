@@ -655,6 +655,17 @@ where
         let cmd_id = path.strip_prefix("/admin/api/v1/traces/").unwrap_or("").trim_matches('/');
         return Ok(handlers::admin::handle_trace_by_id(trace_storage.as_ref(), cmd_id).await);
     }
+    if path == "/admin/api/v1/observability/trace-payload-mode" && method == "GET" {
+        return Ok(handlers::admin::handle_trace_payload_mode_get(trace_storage.as_ref()));
+    }
+    if path == "/admin/api/v1/observability/trace-payload-mode" && method == "POST" {
+        return Ok(handlers::admin::handle_trace_payload_mode_post(
+            req,
+            query_string.as_deref(),
+            trace_storage.as_ref(),
+        )
+        .await);
+    }
     if path.starts_with("/admin/api/v1/checkpoints") {
         let cmd_id = path.strip_prefix("/admin/api/v1/checkpoints/").unwrap_or("");
         return Ok(handlers::admin::handle_checkpoints(cmd_id));

@@ -580,6 +580,112 @@ pub fn handle_checkpoints(cmd_id: &str) -> Response<Full<bytes::Bytes>> {
     json_response(StatusCode::OK, body.to_string())
 }
 
+#[derive(serde::Deserialize)]
+struct UpdateTracePayloadModeRequest {
+    trace_payload_mode: String,
+    #[serde(default)]
+    duration_secs: Option<u64>,
+}
+
+pub fn handle_trace_payload_mode_get(
+    trace_storage: Option<&Arc<DomainTraceStorage>>,
+) -> Response<Full<bytes::Bytes>> {
+    let Some(ts) = trace_storage else {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":"TRACE_STORAGE_NOT_ENABLED"}"#,
+        );
+    };
+    let body = serde_json::json!({
+        "trace_payload_mode": ts.payload_mode(),
+        "default_trace_payload_mode": ts.default_payload_mode(),
+        "max_trace_payload_mode": ts.max_payload_mode(),
+        "trace_payload_mode_revert_at_ms": ts.payload_mode_revert_at_ms(),
+    });
+    json_response(StatusCode::OK, body.to_string())
+}
+
+pub async fn handle_trace_payload_mode_post<B>(
+    req: Request<B>,
+    query_string: Option<&str>,
+    trace_storage: Option<&Arc<DomainTraceStorage>>,
+) -> Response<Full<bytes::Bytes>>
+where
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    if !is_admin_authorized(req.headers(), query_string) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":"UNAUTHORIZED","message":"Valid admin token required to update trace payload mode"}"#,
+        );
+    }
+    let Some(ts) = trace_storage else {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":"TRACE_STORAGE_NOT_ENABLED"}"#,
+        );
+    };
+    let body_bytes = match super::collect_limited_body(req.into_body(), 16 * 1024).await {
+        Ok(b) => b,
+        Err(err_resp) => return err_resp,
+    };
+    let payload: UpdateTracePayloadModeRequest = match serde_json::from_slice(&body_bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "error": format!("Invalid JSON body: {}", e) }).to_string(),
+            );
+        }
+    };
+    let Some(next_mode) = crate::telemetry::TracePayloadMode::from_str_lossy(&payload.trace_payload_mode) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({
+                "error": "Invalid trace_payload_mode; expected one of: none, redacted, safe, raw"
+            })
+            .to_string(),
+        );
+    };
+    match ts.set_payload_mode(next_mode, payload.duration_secs) {
+        Ok((prev, revert_at_ms)) => {
+            if next_mode == crate::telemetry::TracePayloadMode::Raw {
+                log::warn!(
+                    "Admin escalated telemetry.trace_payload_mode: {:?} -> Raw (duration_secs={:?})",
+                    prev,
+                    payload.duration_secs
+                );
+            } else {
+                log::info!(
+                    "Admin updated telemetry.trace_payload_mode: {:?} -> {:?} (duration_secs={:?})",
+                    prev,
+                    next_mode,
+                    payload.duration_secs
+                );
+            }
+            let body = serde_json::json!({
+                "status": "ok",
+                "previous_mode": prev,
+                "trace_payload_mode": next_mode,
+                "default_trace_payload_mode": ts.default_payload_mode(),
+                "max_trace_payload_mode": ts.max_payload_mode(),
+                "trace_payload_mode_revert_at_ms": revert_at_ms,
+            });
+            json_response(StatusCode::OK, body.to_string())
+        }
+        Err(msg) => json_response(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "error": msg,
+                "max_trace_payload_mode": ts.max_payload_mode(),
+            })
+            .to_string(),
+        ),
+    }
+}
+
 pub fn handle_lockdown(
     headers: &hyper::HeaderMap,
     query_string: Option<&str>,

@@ -191,3 +191,30 @@ impl DebugConfig {
         }
     }
 }
+
+fn default_max_trace_payload_mode() -> crate::telemetry::TracePayloadMode {
+    crate::telemetry::TracePayloadMode::Raw
+}
+
+/// Trace payload redaction settings (`[telemetry]` in `spectra-flux.toml`).
+///
+/// Standardized with SpectraPG (`none | redacted | safe | raw`):
+/// - `trace_payload_mode` defaults to `"safe"` (redacts passwords, tokens, emails, hashes, etc.).
+/// - `max_trace_payload_mode` defaults to `"raw"` for local DX; set to `"safe"` or `"redacted"`
+///   in production to enforce a boot-time ceiling against runtime escalation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryConfig {
+    #[serde(default)]
+    pub trace_payload_mode: crate::telemetry::TracePayloadMode,
+    #[serde(default = "default_max_trace_payload_mode")]
+    pub max_trace_payload_mode: crate::telemetry::TracePayloadMode,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            trace_payload_mode: crate::telemetry::TracePayloadMode::Safe,
+            max_trace_payload_mode: crate::telemetry::TracePayloadMode::Raw,
+        }
+    }
+}
