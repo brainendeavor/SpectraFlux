@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod redact;
 pub mod trace;
+pub use redact::{sanitize_json_value, sanitize_trace, TracePayloadMode};
 pub use trace::{DomainOperationTrace, DomainTraceStorage, FluxcellStepSpan, HostCallSpan, RecentTraceSummary};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -131,15 +133,18 @@ impl TelemetryClient {
         }
     }
 
-    pub async fn send_heartbeat(&self, gateway_admin_url: &str) -> Result<()> {
+    pub async fn send_heartbeat(
+        &self,
+        gateway_admin_url: &str,
+        admin_token: Option<&str>,
+    ) -> Result<()> {
         let report = self.build_report();
         let target_url = format!("{}/admin/api/v1/telemetry/report", gateway_admin_url.trim_end_matches('/'));
-        let res = self
-            .http_client
-            .post(&target_url)
-            .json(&report)
-            .send()
-            .await?;
+        let mut req = self.http_client.post(&target_url).json(&report);
+        if let Some(token) = admin_token.map(str::trim).filter(|t| !t.is_empty()) {
+            req = req.bearer_auth(token);
+        }
+        let res = req.send().await?;
 
         if !res.status().is_success() {
             log::debug!("Telemetry heartbeat rejected by gateway: status {}", res.status());
@@ -150,13 +155,17 @@ impl TelemetryClient {
     pub fn start_heartbeat_task(
         self: Arc<Self>,
         gateway_admin_url: String,
+        admin_token: Option<String>,
         interval: Duration,
         stop_signal: Arc<AtomicBool>,
     ) {
         tokio::spawn(async move {
             while !stop_signal.load(Ordering::Relaxed) {
                 tokio::time::sleep(interval).await;
-                if let Err(e) = self.send_heartbeat(&gateway_admin_url).await {
+                if let Err(e) = self
+                    .send_heartbeat(&gateway_admin_url, admin_token.as_deref())
+                    .await
+                {
                     log::debug!("Telemetry heartbeat failed: {}", e);
                 }
             }
@@ -246,5 +255,64 @@ mod tests {
         // Event processed without HLC leaves existing last_hlc intact
         client.increment_processed(None);
         assert_eq!(client.build_report().last_event_hlc.as_deref(), Some("101-node1"));
+    }
+
+    async fn spawn_capture_server() -> (String, tokio::sync::oneshot::Receiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = tx.send(req_str);
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .await;
+            }
+        });
+
+        (format!("http://{}", addr), rx)
+    }
+
+    #[tokio::test]
+    async fn test_send_heartbeat_attaches_bearer_token_when_configured() {
+        let (base_url, rx) = spawn_capture_server().await;
+        let client = TelemetryClient::new("worker-auth".to_string(), "nats".to_string(), None, 5);
+
+        client
+            .send_heartbeat(&base_url, Some("tok_test_12345"))
+            .await
+            .unwrap();
+
+        let raw_req = rx.await.unwrap();
+        assert!(raw_req.starts_with("POST /admin/api/v1/telemetry/report HTTP/1.1"));
+        assert!(
+            raw_req
+                .to_ascii_lowercase()
+                .contains("authorization: bearer tok_test_12345"),
+            "Expected Authorization Bearer header, got:\n{}",
+            raw_req
+        );
+    }
+
+    #[tokio::test]
+    async fn test_send_heartbeat_omits_authorization_header_when_unset() {
+        let (base_url, rx) = spawn_capture_server().await;
+        let client = TelemetryClient::new("worker-noauth".to_string(), "nats".to_string(), None, 5);
+
+        client.send_heartbeat(&base_url, None).await.unwrap();
+
+        let raw_req = rx.await.unwrap();
+        assert!(raw_req.starts_with("POST /admin/api/v1/telemetry/report HTTP/1.1"));
+        assert!(
+            !raw_req.to_ascii_lowercase().contains("authorization:"),
+            "Expected no Authorization header when unset, got:\n{}",
+            raw_req
+        );
     }
 }

@@ -3,7 +3,7 @@
 //! Precedence order:
 //! 1. Canonical single-underscore `FLUX_*` env vars (e.g. `FLUX_ADMIN_BIND_ADDR`, `FLUX_BROKER_ADDR`)
 //! 2. Legacy double-underscore `FLUX__*` env vars (backwards-compatible fallback)
-//! 3. Standard PaaS fallbacks (`PORT`, `DATABASE_URL`, `REDIS_URL`, `VALKEY_URL`, `NATS_URL`, `SPECTRA_ADMIN_URL`)
+//! 3. Standard PaaS fallbacks (`PORT`, `DATABASE_URL`, `REDIS_URL`, `VALKEY_URL`, `NATS_URL`, `SPECTRA_ADMIN_URL`, `SPECTRA_ADMIN_TOKEN`)
 //! 4. TOML configuration file / built-in defaults
 
 use super::FluxConfig;
@@ -117,13 +117,20 @@ impl FluxConfig {
             self.fluxcell_storage.url = u;
         }
 
-        // 6. Gateway Admin URL (SPECTRA_ADMIN_URL standard)
+        // 6. Gateway Admin URL & Token (SPECTRA_ADMIN_URL / SPECTRA_ADMIN_TOKEN standard)
         if let Some(url) = env_non_empty(&[
             "FLUX_GATEWAY_ADMIN_URL",
             "FLUX__GATEWAY_ADMIN_URL",
             "SPECTRA_ADMIN_URL",
         ]) {
             self.gateway_admin_url = Some(url);
+        }
+        if let Some(token) = env_non_empty(&[
+            "FLUX_GATEWAY_ADMIN_TOKEN",
+            "FLUX__GATEWAY_ADMIN_TOKEN",
+            "SPECTRA_ADMIN_TOKEN",
+        ]) {
+            self.gateway_admin_token = Some(token);
         }
 
         // 7. Deployer Subsystem
@@ -275,7 +282,25 @@ impl FluxConfig {
             }
         }
 
-        // 10. Debug toggles & storage-tier synchronization
+        // 11. Trace payload redaction mode & boot-time ceiling
+        if let Some(v) = env_non_empty(&[
+            "FLUX_TRACE_PAYLOAD_MODE",
+            "FLUX__TELEMETRY__TRACE_PAYLOAD_MODE",
+        ]) {
+            if let Some(mode) = crate::telemetry::TracePayloadMode::from_str_lossy(&v) {
+                self.telemetry.trace_payload_mode = mode;
+            }
+        }
+        if let Some(v) = env_non_empty(&[
+            "FLUX_MAX_TRACE_PAYLOAD_MODE",
+            "FLUX__TELEMETRY__MAX_TRACE_PAYLOAD_MODE",
+        ]) {
+            if let Some(mode) = crate::telemetry::TracePayloadMode::from_str_lossy(&v) {
+                self.telemetry.max_trace_payload_mode = mode;
+            }
+        }
+
+        // 12. Debug toggles & storage-tier synchronization
         self.debug.apply_env_overrides();
         self.sync_storage_tiers();
     }
@@ -347,6 +372,49 @@ mod tests {
             for (k, _) in vars {
                 std::env::remove_var(k);
             }
+        }
+    }
+
+    #[test]
+    fn test_gateway_admin_token_env_loading_and_redaction() {
+        let _guard = super::super::tests::ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            std::env::remove_var("FLUX_GATEWAY_ADMIN_TOKEN");
+            std::env::remove_var("FLUX__GATEWAY_ADMIN_TOKEN");
+            std::env::set_var("SPECTRA_ADMIN_TOKEN", "super-secret-admin-token");
+        }
+
+        let mut cfg = FluxConfig::default_local();
+        cfg.apply_env_overrides();
+        assert_eq!(
+            cfg.gateway_admin_token.as_deref(),
+            Some("super-secret-admin-token")
+        );
+
+        // Secret must be redacted in Debug output and omitted from sanitized JSON
+        let debug_str = format!("{:?}", cfg);
+        assert!(!debug_str.contains("super-secret-admin-token"));
+        assert!(debug_str.contains("[REDACTED]"));
+
+        let sanitized = cfg.to_sanitized_json("test");
+        let sanitized_str = sanitized.to_string();
+        assert!(!sanitized_str.contains("super-secret-admin-token"));
+        assert_eq!(sanitized["gatewayAdminTokenConfigured"], serde_json::json!(true));
+
+        // Canonical FLUX_GATEWAY_ADMIN_TOKEN overrides SPECTRA_ADMIN_TOKEN
+        unsafe {
+            std::env::set_var("FLUX_GATEWAY_ADMIN_TOKEN", "flux-specific-token");
+        }
+        cfg.apply_env_overrides();
+        assert_eq!(
+            cfg.gateway_admin_token.as_deref(),
+            Some("flux-specific-token")
+        );
+
+        unsafe {
+            std::env::remove_var("FLUX_GATEWAY_ADMIN_TOKEN");
+            std::env::remove_var("FLUX__GATEWAY_ADMIN_TOKEN");
+            std::env::remove_var("SPECTRA_ADMIN_TOKEN");
         }
     }
 }

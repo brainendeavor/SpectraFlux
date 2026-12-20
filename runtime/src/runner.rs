@@ -134,10 +134,11 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                 app_auth_names,
             );
             log::info!(
-                "[DEBUG:startup] database.default_configured={} named_databases={} gateway_admin_url={:?}",
+                "[DEBUG:startup] database.default_configured={} named_databases={} gateway_admin_url={:?} gateway_admin_token_configured={}",
                 config.database.url.is_some(),
                 config.databases.len(),
                 config.gateway_admin_url,
+                config.gateway_admin_token.is_some(),
             );
         }
     }
@@ -158,6 +159,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
         log::info!("Configuring telemetry heartbeat to Gateway at '{}'...", admin_url);
         telemetry.clone().start_heartbeat_task(
             admin_url.clone(),
+            config.gateway_admin_token.clone(),
             Duration::from_secs(3),
             stop_signal.clone(),
         );
@@ -176,7 +178,11 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
         .context("Failed to initialize fluxcell storage engine")?;
     telemetry.record_log("INFO", &format!("Fluxcell storage '{}' ready", config.fluxcell_storage.url), None);
 
-    let trace_storage = Arc::new(crate::telemetry::DomainTraceStorage::new(internal_storage.clone()));
+    let trace_storage = Arc::new(crate::telemetry::DomainTraceStorage::new_with_modes(
+        internal_storage.clone(),
+        config.telemetry.trace_payload_mode,
+        config.telemetry.max_trace_payload_mode,
+    ));
 
     // 3.5. Initialize Database Registry
     let mut db_registry = DatabaseRegistry::new();

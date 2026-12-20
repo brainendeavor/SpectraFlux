@@ -30,7 +30,7 @@ pub(super) fn default_false() -> bool {
     false
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct FluxConfig {
     #[serde(default = "default_port")]
     pub port: u16,
@@ -56,6 +56,8 @@ pub struct FluxConfig {
     pub brokers: HashMap<String, BrokerConfig>,
     #[serde(default)]
     pub gateway_admin_url: Option<String>,
+    #[serde(default)]
+    pub gateway_admin_token: Option<String>,
     #[serde(default = "default_profiles")]
     pub profiles: HashMap<String, ExecutionProfileConfig>,
     #[serde(default)]
@@ -72,6 +74,40 @@ pub struct FluxConfig {
     pub admin: FluxAdminConfig,
     #[serde(default)]
     pub debug: DebugConfig,
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
+}
+
+impl std::fmt::Debug for FluxConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FluxConfig")
+            .field("port", &self.port)
+            .field("host", &self.host)
+            .field("broker", &self.broker)
+            .field("internal_storage", &self.internal_storage)
+            .field("fluxcell_storage", &self.fluxcell_storage)
+            .field("storage", &self.storage)
+            .field("databases", &self.databases)
+            .field("database", &self.database)
+            .field("config", &self.config)
+            .field("services", &self.services)
+            .field("brokers", &self.brokers)
+            .field("gateway_admin_url", &self.gateway_admin_url)
+            .field(
+                "gateway_admin_token",
+                &self.gateway_admin_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("profiles", &self.profiles)
+            .field("fluxcells", &self.fluxcells)
+            .field("deployer", &self.deployer)
+            .field("resilience", &self.resilience)
+            .field("mailer", &self.mailer)
+            .field("auth", &self.auth)
+            .field("admin", &self.admin)
+            .field("debug", &self.debug)
+            .field("telemetry", &self.telemetry)
+            .finish()
+    }
 }
 
 impl Default for FluxConfig {
@@ -89,6 +125,7 @@ impl Default for FluxConfig {
             services: HashMap::new(),
             brokers: HashMap::new(),
             gateway_admin_url: Some("http://127.0.0.1:8000".to_string()),
+            gateway_admin_token: None,
             profiles: default_profiles(),
             fluxcells: HashMap::new(),
             deployer: DeployerConfig::default(),
@@ -97,6 +134,7 @@ impl Default for FluxConfig {
             auth: AuthConfig::default(),
             admin: FluxAdminConfig::default(),
             debug: DebugConfig::default(),
+            telemetry: TelemetryConfig::default(),
         }
     }
 }
@@ -322,6 +360,7 @@ impl FluxConfig {
             services: HashMap::new(),
             brokers: HashMap::new(),
             gateway_admin_url: Some("http://127.0.0.1:8000".to_string()),
+            gateway_admin_token: None,
             profiles: default_profiles(),
             fluxcells: default_fluxcells(),
             deployer: DeployerConfig::default(),
@@ -330,6 +369,7 @@ impl FluxConfig {
             auth: AuthConfig::default(),
             admin: FluxAdminConfig::default(),
             debug: DebugConfig::default(),
+            telemetry: TelemetryConfig::default(),
         }
     }
 
@@ -386,6 +426,7 @@ impl FluxConfig {
             "host": self.host,
             "port": self.port,
             "gatewayAdminUrl": self.gateway_admin_url,
+            "gatewayAdminTokenConfigured": self.gateway_admin_token.is_some(),
             "broker": {
                 "method": self.broker.method,
                 "addr": self.broker.addr,
