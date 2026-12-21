@@ -3,11 +3,11 @@
 SpectraFlux acts as the **downstream WebAssembly execution chassis** paired with SpectraGQL. In the combined Spectra architecture, authentication responsibilities are cleanly separated:
 
 * **SpectraGQL (Edge):** Performs stateless **token verification** (OIDC/JWKS `RS256`/`Ed25519`, symmetric `HS256`, scoped M2M service tokens, or custom WASM interceptors), strips spoofable identity headers, sets trusted `X-Spectra-App` headers from matched `[[apps]]`, and injects verified identity claims downstream.
-* **SpectraFlux (Chassis):** Hosts **token issuance** (via the dedicated **`authn` Fluxcell** at `/authn` or the lightweight `magic-link` Fluxcell at `/auth`), **control-plane AuthN** (Admin & Deployer APIs), **outbound service AuthN** (`auth_token_env`), and **webhook HMAC-SHA256 signing/verification**.
+* **SpectraFlux (Chassis):** Hosts **token issuance** (via the built-in **`authn` Fluxcell** at `/authn`), **control-plane AuthN** (Admin & Deployer APIs), **outbound service AuthN** (`auth_token_env`), and **webhook HMAC-SHA256 signing/verification**.
 
 ---
 
-## 0. Built-In Multi-App `authn` Fluxcell (`fluxcells/rust/authn`, mounted at `/authn`)
+## 1. Built-In Multi-App `authn` Fluxcell (`fluxcells/rust/authn`, mounted at `/authn`)
 
 SpectraFlux ships with a dedicated, hot-swappable **`authn` Fluxcell** (`fluxcells/rust/authn`, `crate-type = ["cdylib", "rlib"]`) mounted at `/authn`. It owns its own PostgreSQL migrations (`fluxcells/rust/authn/db/migrations/*.sql` — applied **only when `[fluxcells.authn]` is enabled** and granted the `migrations` capability), HTTP handlers, DTOs, and branded OTP email templates.
 
@@ -79,78 +79,13 @@ user_verification = "preferred"
   * **RS256 / EdDSA (Recommended Default):** Auto-generated and persisted per `app_id` in `auth_signing_keys`, exposed via `/authn/apps/:app/.well-known/jwks.json` for SpectraGQL's `RbacRequestInterceptor`.
   * **HS256 Secret Precedence:** `signing.hs256_secret_env` → `SPECTRA_JWT_SECRET_<APP_ID_UPPER>` (e.g. `SPECTRA_JWT_SECRET_EXAMPLE_APP`) → global `SPECTRA_JWT_SECRET`. Fails fast in production if no secret is configured.
 
----
+### Broker-Driven Magic-Link Events (`mutation.requestmagiclink` / `auth.magic_link`)
+In addition to `POST /authn/magic-link/request`, `authn` subscribes to `auth.magic_link` and `mutation.requestmagiclink` broker events. Incoming events are validated against `[auth]` / `[auth.apps.<app_id>]` (`allow_magic_link_login`, `signup_mode`, `allowed_domains`, per-email rate limits, and stale-event TTL guard), mint a purpose-scoped OTP via `auth_core::otp::issue_otp` (`OtpPurpose::MagicLogin`), and dispatch branded HTML/text emails linking to `/authn/magic-link/verify?token=...`.
 
-## 1. Built-In `magic-link` Fluxcell (Lightweight Passwordless AuthN)
-
-SpectraFlux ships with a built-in, zero-external-IdP **`magic-link` Fluxcell** mounted by default at `/auth`. It provides passwordless magic links and 6-digit numeric OTPs backed by `internal-storage` and issues `HS256` JWTs compatible with SpectraGQL's `RbacRequestInterceptor`.
-
-### End-to-End Authentication Flow
-
-```mermaid
-sequenceDiagram
-    participant Client
-    participant Gateway as SpectraGQL Edge
-    participant Broker as Event Broker
-    participant Flux as SpectraFlux (magic_link)
-    participant Store as internal-storage (Kevy)
-    participant Mailer as Transactional Mailer
-
-    Client->>Gateway: mutation requestMagicLink(email, tenant)
-    Gateway->>Broker: Publish mutation.requestmagiclink
-    Broker->>Flux: Deliver event
-    Flux->>Flux: Resolve [auth.tenants.<tenant>] & validate email/allowed_domains
-    Flux->>Store: SET magic_token:<256-bit-hex> & magic_token:<6-digit-otp> (TTL = magic_link_ttl_secs)
-    Flux->>Mailer: Send branded HTML + text email (verify_url + 6-digit code)
-    Client->>Flux: GET/POST /auth/verify?token=... (or code=...)
-    Flux->>Store: Atomic GETDEL magic_token:<token|code>
-    Flux->>Flux: Mint HS256 JWT (exp = session_ttl_secs, sub = email, org_id = tenant)
-    Flux->>Store: Preload auth:session:<id>:roles & auth:user:<email>:roles (TTL = session_ttl_secs)
-    Flux-->>Client: 200 { status: "VERIFIED", email, tenant, session_id, roles, expires_in, token }
-```
-
-### Cryptographic & Storage Details
-* **Magic Token:** 256-bit SHA-256 hex string (`mint_magic_token`).
-* **6-Digit OTP:** Cryptographically random 6-digit numeric code (`100000..=999999`, `mint_magic_code`).
-* **Single-Use Redemption:** `/auth/verify` strips hyphens/spaces and redeems tokens atomically via `GETDEL` on `internal-storage` (`magic_token:<token|code>`), guaranteeing single-use semantics.
-* **JWT Signing (`HS256`):** Mints an `HS256` JWT with claims `sub` (email), `email`, `roles` (`["viewer"]`), `org_id` (optional tenant), `iat`, and `exp` (`now + session_ttl_secs`).
-* **Session Role Cache:** Preloads `auth:session:<session_id>:roles` and `auth:user:<email>:roles` in `internal-storage` with `session_ttl_secs` TTL.
-
-> [!CAUTION]
-> **Always set `SPECTRA_JWT_SECRET` in production.** If `SPECTRA_JWT_SECRET` is unset, the built-in `magic-link` verifier falls back to a development default (`spectra_secret_key_default`). Configure the exact same `SPECTRA_JWT_SECRET` on both SpectraFlux and SpectraGQL (`secret = "env:SPECTRA_JWT_SECRET"`).
-
-### Mounted Routes & Subscriptions
-* **Broker Subscriptions:** `auth.magic_link`, `mutation.requestmagiclink`
-* **HTTP Routes (default mount `/auth`):**
-  * `GET /auth/verify?token=...` or `POST /auth/verify` (`{"token":"..."}` or `{"code":"..."}`) — Redeem token/OTP and mint JWT + session. Returns `200 OK` or `401 INVALID_OR_EXPIRED_TOKEN`.
-  * `GET /auth/status` — Health, routes, and subscriptions metadata.
-  * `GET /auth/.well-known/openid-configuration` — OIDC discovery document (uses `FLUX__BASE_URL`, defaulting to `http://127.0.0.1:8081`).
-  * `GET /auth/.well-known/jwks.json` — Returns `{"keys": []}` (HS256 uses symmetric shared secret rather than public JWK keys).
-  *(Note: `POST /auth/identity/link` exists in the `fluxcell-magic-link` crate library but is not yet wired into the native HTTP dispatcher, and `/auth/verify` currently assigns default `["viewer"]` roles rather than querying PostgreSQL `auth_user_roles`.)*
-
-### Per-App / Per-Tenant Auth Policy (`[auth]` & `[auth.tenants.<name>]`)
-Mirroring `[mailer]` / `[mailer.tenants.<name>]`, SpectraFlux supports global defaults and per-tenant/app overrides for OTP lifetimes, session lifetimes, and email domain allowlists:
-
-```toml
-[auth]
-magic_link_ttl_secs = 900    # 15 minutes (single-use link & 6-digit OTP)
-session_ttl_secs = 86400     # 24 hours (JWT exp & internal-storage session cache)
-allowed_domains = []         # Empty = any syntactically valid email domain
-
-[auth.tenants.my_app]
-magic_link_ttl_secs = 600    # 10 minutes
-session_ttl_secs = 604800    # 7 days
-allowed_domains = ["myapp.com"]
-```
-
-* **Environment Variable Overrides:** `FLUX__AUTH__MAGIC_LINK_TTL_SECS` (or `FLUX_AUTH_MAGIC_LINK_TTL_SECS`) and `FLUX__AUTH__SESSION_TTL_SECS` (or `FLUX_AUTH_SESSION_TTL_SECS`).
-* **Email Syntax Validation:** Missing or malformed email addresses (and domains not in `allowed_domains`, when configured) are rejected prior to token minting and email dispatch.
-* **User-Existence / Invite-Only Gating:** Because SpectraFlux is a generic open-source chassis (`AGENTS.md` §2), the built-in `magic-link` cell does not query application-specific user tables. Applications requiring invite-only or existing-user-only sign-in should either gate `requestMagicLink` in their upstream/edge pipeline or deploy a dedicated application AuthN Fluxcell.
-
-### Mailer Configuration for Magic-Link Delivery
-Configure `[mailer]` (and optional `[mailer.tenants.<name>]`) in `spectra-flux.toml` or via environment variables:
+### Mailer Configuration for OTP & Magic-Link Delivery
+Configure `[mailer]` (and optional `[mailer.apps.<name>]` / `[mailer.tenants.<name>]`) in `spectra-flux.toml` or via environment variables:
 * **Providers:** `console` (dev stdout), `resend`, `mailtrap`, `postmark`, `sendgrid`, `smtp`.
-* **Env Vars:** `FLUX__MAILER__PROVIDER` (`MAILER_PROVIDER`), `FLUX__MAILER__API_KEY`, `RESEND_API_KEY`, `MAILTRAP_API_TOKEN`, `POSTMARK_API_TOKEN`, `SENDGRID_API_KEY`, and per-tenant `FLUX__MAILER__TENANTS__<TENANT>__API_KEY`.
+* **Env Vars:** `FLUX__MAILER__PROVIDER` (`MAILER_PROVIDER`), `FLUX__MAILER__API_KEY`, `RESEND_API_KEY`, `MAILTRAP_API_TOKEN`, `POSTMARK_API_TOKEN`, `SENDGRID_API_KEY`, and per-app `FLUX__MAILER__TENANTS__<APP>__API_KEY`.
 
 ---
 
@@ -191,7 +126,7 @@ The built-in `fluxcell-webhook` crate provides constant-time HMAC-SHA256 payload
 
 ## 4. Extensibility: Custom AuthN Fluxcells & External IdPs
 
-Today, `magic-link` is the **only built-in user-facing AuthN Fluxcell** in SpectraFlux. For alternative user authentication flows:
+`authn` is SpectraFlux's unified built-in user-facing AuthN Fluxcell (supporting email/password, magic-link/OTP, and WebAuthn passkeys). For alternative user authentication flows:
 * **External OIDC / SSO / Passkeys:** Use an external OIDC Identity Provider (Clerk, Auth0, Keycloak, Cognito, Supabase) and configure `jwks_url` on SpectraGQL's `RbacRequestInterceptor`.
 * **Custom AuthN Fluxcells (Pattern):** You can build and deploy custom WASM Fluxcells using `host_db` (PostgreSQL) and `fluxcell-storage` to implement custom credential, API-key, or OAuth callback flows and mint JWTs verified by SpectraGQL.
 
@@ -201,7 +136,7 @@ Today, `magic-link` is the **only built-in user-facing AuthN Fluxcell** in Spect
 
 | Environment Variable | Purpose |
 | :--- | :--- |
-| `SPECTRA_JWT_SECRET` | HS256 signing secret for `magic-link` JWTs (must match SpectraGQL) |
+| `SPECTRA_JWT_SECRET` | HS256 signing secret when `authn` is configured with `alg = "HS256"` (must match SpectraGQL) |
 | `FLUX__BASE_URL` | Base URL used in `/.well-known/openid-configuration` |
 | `FLUX__AUTH__MAGIC_LINK_TTL_SECS` | Global magic-link / 6-digit OTP TTL in seconds (default `900`) |
 | `FLUX__AUTH__SESSION_TTL_SECS` | Global JWT & session cache TTL in seconds (default `86400`) |

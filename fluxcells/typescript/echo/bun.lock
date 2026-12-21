@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "fluxcell-magic-link-ts",
+      "name": "fluxcell-echo-ts",
       "dependencies": {
         "@spectraflux/sdk": "file:../../../sdks/typescript",
       },

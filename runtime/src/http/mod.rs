@@ -817,9 +817,9 @@ mod tests {
     fn test_router_registration_and_lookup() {
         let mut router = FluxRouter::new();
 
-        let magic_link_routes = vec![
-            RouteDefinition::new("GET", "/verify", "Verify token"),
-            RouteDefinition::new("POST", "/verify", "Redeem token"),
+        let authn_routes = vec![
+            RouteDefinition::new("GET", "/magic-link/verify", "Verify token"),
+            RouteDefinition::new("POST", "/magic-link/verify", "Redeem token"),
             RouteDefinition::new("GET", "/status", "Status"),
         ];
 
@@ -828,14 +828,14 @@ mod tests {
             RouteDefinition::new("GET", "/dlq", "DLQ status"),
         ];
 
-        router.register_fluxcell_routes("magic-link", "/auth", &magic_link_routes).unwrap();
+        router.register_fluxcell_routes("authn", "/authn", &authn_routes).unwrap();
         router.register_fluxcell_routes("webhook", "/api/webhooks", &webhook_routes).unwrap();
 
         // Verify lookup
-        let m = router.lookup("GET", "/auth/verify").unwrap();
-        assert_eq!(m.fluxcell_name, "magic-link");
-        assert_eq!(m.mount_path, "/auth");
-        assert_eq!(m.relative_path, "/verify");
+        let m = router.lookup("GET", "/authn/magic-link/verify").unwrap();
+        assert_eq!(m.fluxcell_name, "authn");
+        assert_eq!(m.mount_path, "/authn");
+        assert_eq!(m.relative_path, "/magic-link/verify");
 
         let m2 = router.lookup("GET", "/api/webhooks/dlq").unwrap();
         assert_eq!(m2.fluxcell_name, "webhook");

@@ -31,7 +31,7 @@ Storage in `SpectraFlux` is bifurcated into two distinct, isolated tiers configu
 * **Role:** Internal framework persistence only.
 * **Workloads:**
   * **Saga Checkpointing:** Memoizing step results (`ctx.step`) during multi-phase distributed workflows to enable 80/20 durable retries without duplicating side effects.
-  * **Authentication & Magic Links:** Storing short-lived OTP tokens (`magic_token:<clean_token>`) and caching authenticated user session claims.
+  * **Authentication & Magic Links:** Storing short-lived purpose-scoped OTP tokens (`authn:otp:tok:<sha256>`, `authn:otp:code:<app>:<purpose>:<email_hash>`) and caching authenticated user session claims.
   * **Domain Traces:** Storing recent end-to-end operation execution traces for admin inspection.
 * **Default:** `kevy://embedded` (fast, in-process, zero external dependencies).
 

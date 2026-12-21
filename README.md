@@ -48,7 +48,7 @@
 │                                      ▼                                      │
 │  ┌───────────────────────────────────────────────────────────────────────┐  │
 │  │ Dynamic WebAssembly Fluxcells (Sandboxed Micro-Units)                 │  │
-│  │   • magic-link, webhook, custom guest cells                           │  │
+│  │   • authn, webhook, custom guest cells                                │  │
 │  │   • Authoring via fluxcell-sdk (Rust) and @spectraflux/sdk (TS)       │  │
 │  └───────────────────────────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -72,14 +72,14 @@
   * **[`examples/rust/mailer/`](examples/rust/mailer/)**: Asynchronous invoice mailer and webhook dispatcher.
   * **[`examples/typescript/`](examples/typescript/)**: TypeScript sample applications.
 * **[`fluxcells/`](fluxcells/)**: Pre-built hot-swappable runtime cells:
-  * **[`fluxcells/rust/`](fluxcells/rust/)**: System reference cells (`authn`, `magic-link`, `webhook`).
+  * **[`fluxcells/rust/`](fluxcells/rust/)**: System reference cells (`authn`, `webhook`).
   * **[`fluxcells/typescript/`](fluxcells/typescript/)**: System TypeScript cells.
 
 ---
 
 ## Core Documentation
 
-- **[Authentication (`authn`)](docs/authn.md)**: Dedicated `authn` Fluxcell (`/authn`: email/password Argon2id, magic-link, WebAuthn Passkeys for iPhone/MacBook, rotating refresh tokens, RS256/EdDSA JWKS, per-app `[auth.apps.<id>]` roles & `password_min_length`), lightweight `magic-link`, and Admin/Deployer token auth.
+- **[Authentication (`authn`)](docs/authn.md)**: Dedicated `authn` Fluxcell (`/authn`: email/password Argon2id, passwordless magic-link/OTP, WebAuthn Passkeys for iPhone/MacBook, rotating refresh tokens, RS256/EdDSA/HS256 JWKS, per-app `[auth.apps.<id>]` roles & `password_min_length`) and Admin/Deployer token auth.
 - **[Downstream Authorization (`authz`)](docs/authz.md)**: Cooperative dual-pillar security with SpectraGQL, consuming verified identity claims with zero cryptographic overhead, fine-grained domain authorization, and PostgreSQL `auth_user_roles`.
 - **[Chassis Runtime Architecture](docs/architecture.md)**: Wasmtime engine pooling, epoch interruption watchdog, declarative fluxcell migrations (`get_migrations`), scoped multi-app config (`host_config`), and capability-gated host services (`host_db`, auto-namespaced `kv_store`, `host_crypto`, `host_mailer`, `host_broker`).
 - **[Storage Architecture & Decoupled Tiers](docs/authz-and-storage.md)**: Decoupled storage tiers (`internal-storage` vs `fluxcell-storage`), unified `kevy://` URLs, PostgreSQL schema migrations via embedded `dbmate`, and `host_redis` ABI.

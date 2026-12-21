@@ -538,6 +538,25 @@ impl EventProcessor {
                 crate::config::AuthConfig::default().resolve_for_app(app_override.as_deref())
             };
 
+            if !auth_policy.allow_magic_link_login {
+                let reason = "Magic-link sign-in is disabled for this app";
+                log::warn!("[authn] Broker magic-link rejected (topic='{}', app={:?}): {}", msg.topic, app_override, reason);
+                self.telemetry.record_log("WARN", reason, None);
+                steps.push(FluxcellStepSpan {
+                    fluxcell_name: "authn".to_string(),
+                    topic: msg.topic.clone(),
+                    function_name: "issue_magic_link_otp".to_string(),
+                    start_time: step_start_iso,
+                    duration_ms: step_start.elapsed().as_secs_f64() * 1000.0,
+                    status: "rejected".to_string(),
+                    input_preview: Some(serde_json::json!({ "app_id": auth_policy.app_id })),
+                    output_preview: Some(serde_json::json!({ "status": "rejected", "reason": reason })),
+                    error: Some(reason.to_string()),
+                    host_calls: Vec::new(),
+                });
+                return;
+            }
+
             // Guard against replaying stale/expired magic-link requests from NATS JetStream backlog
             if let Some(age_secs) = extract_event_age_secs(msg, payload_ref) {
                 if age_secs > auth_policy.magic_link_ttl_secs {
@@ -545,18 +564,18 @@ impl EventProcessor {
                         "Skipped expired magic-link event (age {}s exceeds magic_link_ttl_secs {}s)",
                         age_secs, auth_policy.magic_link_ttl_secs
                     );
-                    log::warn!("[auth] {} (topic='{}', app={:?})", reason, msg.topic, app_override);
+                    log::warn!("[authn] {} (topic='{}', app={:?})", reason, msg.topic, app_override);
                     self.telemetry.record_log("WARN", &reason, None);
                     let step_duration_ms = step_start.elapsed().as_secs_f64() * 1000.0;
                     steps.push(FluxcellStepSpan {
-                        fluxcell_name: "magic_link".to_string(),
+                        fluxcell_name: "authn".to_string(),
                         topic: msg.topic.clone(),
-                        function_name: "mint_magic_token".to_string(),
+                        function_name: "issue_magic_link_otp".to_string(),
                         start_time: step_start_iso,
                         duration_ms: step_duration_ms,
                         status: "skipped_expired".to_string(),
                         input_preview: Some(serde_json::json!({
-                            "app_id": app_override,
+                            "app_id": auth_policy.app_id,
                             "age_secs": age_secs,
                             "ttl_secs": auth_policy.magic_link_ttl_secs,
                         })),
@@ -584,15 +603,15 @@ impl EventProcessor {
                     if let Err(reason) = auth_policy.validate_email(&e) {
                         let step_duration_ms = step_start.elapsed().as_secs_f64() * 1000.0;
                         steps.push(FluxcellStepSpan {
-                            fluxcell_name: "magic_link".to_string(),
+                            fluxcell_name: "authn".to_string(),
                             topic: msg.topic.clone(),
-                            function_name: "mint_magic_token".to_string(),
+                            function_name: "issue_magic_link_otp".to_string(),
                             start_time: step_start_iso,
                             duration_ms: step_duration_ms,
                             status: "rejected".to_string(),
                             input_preview: Some(serde_json::json!({
                                 "email": e,
-                                "app_id": app_override,
+                                "app_id": auth_policy.app_id,
                             })),
                             output_preview: Some(serde_json::json!({
                                 "status": "rejected",
@@ -602,7 +621,7 @@ impl EventProcessor {
                             host_calls: Vec::new(),
                         });
                         log::warn!(
-                            "[auth] Broker magic-link rejected (topic='{}', app={:?}, email='{}'): {}",
+                            "[authn] Broker magic-link rejected (topic='{}', app={:?}, email='{}'): {}",
                             msg.topic,
                             app_override,
                             e,
@@ -620,21 +639,21 @@ impl EventProcessor {
                 None => {
                     let reason = "Missing required 'email' field in magic link request";
                     log::warn!(
-                        "[auth] Broker magic-link rejected (topic='{}', app={:?}): {}",
+                        "[authn] Broker magic-link rejected (topic='{}', app={:?}): {}",
                         msg.topic,
                         app_override,
                         reason
                     );
                     let step_duration_ms = step_start.elapsed().as_secs_f64() * 1000.0;
                     steps.push(FluxcellStepSpan {
-                        fluxcell_name: "magic_link".to_string(),
+                        fluxcell_name: "authn".to_string(),
                         topic: msg.topic.clone(),
-                        function_name: "mint_magic_token".to_string(),
+                        function_name: "issue_magic_link_otp".to_string(),
                         start_time: step_start_iso,
                         duration_ms: step_duration_ms,
                         status: "rejected".to_string(),
                         input_preview: Some(serde_json::json!({
-                            "app_id": app_override,
+                            "app_id": auth_policy.app_id,
                         })),
                         output_preview: Some(serde_json::json!({
                             "status": "rejected",
@@ -647,6 +666,98 @@ impl EventProcessor {
                     return;
                 }
             };
+
+            // Enforce per-email rate limit consistently with `POST /authn/magic-link/request`
+            if let Ok(rl) = crate::auth_core::ratelimit::check_rate_limit(
+                self.storage.as_ref(),
+                "ml_email",
+                &auth_policy.app_id,
+                &email,
+                5,
+                900,
+            )
+            .await
+            {
+                if !rl.allowed {
+                    let reason = format!("Rate limited magic-link request (retry_after={}s)", rl.retry_after_secs);
+                    log::warn!("[authn] {} (topic='{}', app='{}', email='{}')", reason, msg.topic, auth_policy.app_id, email);
+                    self.telemetry.record_log("WARN", &reason, None);
+                    steps.push(FluxcellStepSpan {
+                        fluxcell_name: "authn".to_string(),
+                        topic: msg.topic.clone(),
+                        function_name: "issue_magic_link_otp".to_string(),
+                        start_time: step_start_iso,
+                        duration_ms: step_start.elapsed().as_secs_f64() * 1000.0,
+                        status: "rate_limited".to_string(),
+                        input_preview: Some(serde_json::json!({
+                            "email": email,
+                            "app_id": auth_policy.app_id,
+                        })),
+                        output_preview: Some(serde_json::json!({
+                            "status": "rate_limited",
+                            "retry_after_secs": rl.retry_after_secs,
+                        })),
+                        error: Some(reason),
+                        host_calls: Vec::new(),
+                    });
+                    return;
+                }
+            }
+
+            // Enforce signup_mode / user eligibility when PostgreSQL is configured
+            let mut existing_user_id: Option<String> = None;
+            #[cfg(feature = "postgres")]
+            if let Some(pool) = self.wasm_host.default_pg_pool() {
+                let existing = crate::auth_core::repo::find_user_by_email(&pool, &auth_policy.app_id, &email)
+                    .await
+                    .ok()
+                    .flatten();
+                let eligible = match (&existing, auth_policy.signup_mode) {
+                    (Some(u), _) => u.status != "disabled",
+                    (None, crate::config::SignupMode::Open) => true,
+                    (None, _) => false,
+                };
+                if !eligible {
+                    let reason = "User is not eligible for magic-link sign-in under current signup_mode";
+                    log::warn!(
+                        "[authn] Broker magic-link skipped (topic='{}', app='{}', email='{}'): {}",
+                        msg.topic,
+                        auth_policy.app_id,
+                        email,
+                        reason
+                    );
+                    steps.push(FluxcellStepSpan {
+                        fluxcell_name: "authn".to_string(),
+                        topic: msg.topic.clone(),
+                        function_name: "issue_magic_link_otp".to_string(),
+                        start_time: step_start_iso,
+                        duration_ms: step_start.elapsed().as_secs_f64() * 1000.0,
+                        status: "skipped_ineligible".to_string(),
+                        input_preview: Some(serde_json::json!({
+                            "email": email,
+                            "app_id": auth_policy.app_id,
+                        })),
+                        output_preview: Some(serde_json::json!({
+                            "status": "skipped_ineligible",
+                            "reason": reason,
+                        })),
+                        error: None,
+                        host_calls: Vec::new(),
+                    });
+                    return;
+                }
+                existing_user_id = existing.map(|u| u.id.to_string());
+            }
+
+            let redirect_uri = payload_ref.and_then(|val| {
+                val.pointer("/request/gql/jsonBody/variables/redirectUri")
+                    .or_else(|| val.pointer("/request/gql/jsonBody/variables/redirect_uri"))
+                    .or_else(|| val.pointer("/variables/redirectUri"))
+                    .or_else(|| val.pointer("/variables/redirect_uri"))
+                    .or_else(|| val.pointer("/redirect_uri"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            });
 
             let app_name_override = payload_ref.and_then(|val| {
                 val.pointer("/request/gql/jsonBody/variables/appName")
@@ -675,51 +786,58 @@ impl EventProcessor {
                     .map(|s| s.to_string())
             });
 
-            let token = fluxcell_magic_link::mint_magic_token(&email);
-            let code = fluxcell_magic_link::mint_magic_code();
             let otp_ttl = auth_policy.magic_link_ttl_secs;
-            let stored_value = serde_json::json!({
-                "email": email,
-                "app_id": app_override,
-                "tenant": app_override,
-            })
-            .to_string();
-
             let kv_start = std::time::Instant::now();
-            let kv_res_token = self
-                .storage
-                .set(&format!("magic_token:{}", token), &stored_value, otp_ttl)
-                .await;
-            let kv_res_code = self
-                .storage
-                .set(&format!("magic_token:{}", code), &stored_value, otp_ttl)
-                .await;
+            let otp_res = crate::auth_core::otp::issue_otp(
+                self.storage.as_ref(),
+                &auth_policy.app_id,
+                existing_user_id,
+                &email,
+                crate::auth_core::otp::OtpPurpose::MagicLogin,
+                redirect_uri,
+                otp_ttl,
+            )
+            .await;
             let kv_duration_us = kv_start.elapsed().as_micros() as u64;
 
-            let host_calls = vec![
-                HostCallSpan {
-                    call_type: "kv:set".to_string(),
-                    target: format!("magic_token:{}", token),
-                    duration_us: kv_duration_us / 2,
-                    status: if kv_res_token.is_ok() {
-                        "ok".to_string()
-                    } else {
-                        "error".to_string()
-                    },
-                    detail: Some(format!("ttl: {}s, email: {}", otp_ttl, email)),
-                },
-                HostCallSpan {
-                    call_type: "kv:set".to_string(),
-                    target: format!("magic_token:{}", code),
-                    duration_us: kv_duration_us / 2,
-                    status: if kv_res_code.is_ok() {
-                        "ok".to_string()
-                    } else {
-                        "error".to_string()
-                    },
-                    detail: Some(format!("ttl: {}s, otp_code: {}", otp_ttl, code)),
-                },
-            ];
+            let issued = match otp_res {
+                Ok(otp) => otp,
+                Err(e) => {
+                    let err_msg = format!("Failed to issue magic-link OTP: {}", e);
+                    log::error!("[authn] {}", err_msg);
+                    self.telemetry.record_log("ERROR", &err_msg, None);
+                    steps.push(FluxcellStepSpan {
+                        fluxcell_name: "authn".to_string(),
+                        topic: msg.topic.clone(),
+                        function_name: "issue_magic_link_otp".to_string(),
+                        start_time: step_start_iso,
+                        duration_ms: step_start.elapsed().as_secs_f64() * 1000.0,
+                        status: "error".to_string(),
+                        input_preview: Some(serde_json::json!({
+                            "email": email,
+                            "app_id": auth_policy.app_id,
+                        })),
+                        output_preview: None,
+                        error: Some(err_msg),
+                        host_calls: vec![HostCallSpan {
+                            call_type: "otp:issue".to_string(),
+                            target: "authn:otp:magic_login".to_string(),
+                            duration_us: kv_duration_us,
+                            status: "error".to_string(),
+                            detail: Some(format!("ttl: {}s, email: {}", otp_ttl, email)),
+                        }],
+                    });
+                    return;
+                }
+            };
+
+            let host_calls = vec![HostCallSpan {
+                call_type: "otp:issue".to_string(),
+                target: "authn:otp:magic_login".to_string(),
+                duration_us: kv_duration_us,
+                status: "ok".to_string(),
+                detail: Some(format!("ttl: {}s, email: {}", issued.ttl_secs, email)),
+            }];
 
             // Resolve dynamic mailer configuration (app override > dynamic chassis state > 12-factor defaults)
             let mailer_cfg = if let Some(ds) = &self.dynamic_state {
@@ -729,36 +847,29 @@ impl EventProcessor {
                 crate::mailer::MailerConfig::from_env()
             };
 
-            let branding = fluxcell_magic_link::EmailBranding {
+            let branding = fluxcell_authn::templates::EmailBranding {
                 app_name: app_name_override.unwrap_or_else(|| mailer_cfg.app_name.clone()),
                 logo_url: logo_url_override.or_else(|| mailer_cfg.logo_url.clone()),
                 accent_color: accent_color_override.or_else(|| mailer_cfg.accent_color.clone()),
-                support_email: None,
+                base_url: mailer_cfg.base_url.clone(),
             };
 
-            let verify_url = format!("{}/auth/verify?token={}", mailer_cfg.base_url, token);
-            let mut rendered = fluxcell_magic_link::render_email_templates_branded(
+            let rendered = fluxcell_authn::templates::render_otp_email(
+                &branding,
                 &email,
-                &verify_url,
-                Some(&code),
-                Some(&branding),
+                fluxcell_authn::templates::OtpPurpose::MagicLogin,
+                &issued.token,
+                &issued.code,
+                issued.ttl_secs,
+                "/authn",
             );
-            if otp_ttl != 900 {
-                let mins = (otp_ttl + 59) / 60;
-                let replacement = if mins == 1 {
-                    "1 minute".to_string()
-                } else {
-                    format!("{} minutes", mins)
-                };
-                rendered.html_body = rendered.html_body.replace("15 minutes", &replacement);
-                rendered.text_body = rendered.text_body.replace("15 minutes", &replacement);
-            }
+
             if debug.auth_enabled() || debug.broker_enabled() {
                 log::info!(
-                    "[DEBUG:auth] Broker magic-link resolved: topic='{}' email='{}' app_override={:?} provider={:?} from='{}' base_url='{}' api_key_configured={}",
+                    "[DEBUG:auth] Broker magic-link resolved via authn: topic='{}' email='{}' app='{}' provider={:?} from='{}' base_url='{}' api_key_configured={}",
                     msg.topic,
                     email,
-                    app_override,
+                    auth_policy.app_id,
                     mailer_cfg.provider,
                     mailer_cfg.from_email,
                     mailer_cfg.base_url,
@@ -778,9 +889,9 @@ impl EventProcessor {
             let step_duration_ms = step_start.elapsed().as_secs_f64() * 1000.0;
             let mail_err = mail_res.err();
             steps.push(FluxcellStepSpan {
-                fluxcell_name: "magic_link".to_string(),
+                fluxcell_name: "authn".to_string(),
                 topic: msg.topic.clone(),
-                function_name: "mint_magic_token".to_string(),
+                function_name: "issue_magic_link_otp".to_string(),
                 start_time: step_start_iso,
                 duration_ms: step_duration_ms,
                 status: if mail_err.is_none() { "ok".to_string() } else { "email_dispatch_error".to_string() },
@@ -788,7 +899,7 @@ impl EventProcessor {
                     "email": email,
                     "appName": branding.app_name,
                     "provider": format!("{:?}", mailer_cfg.provider),
-                    "app_id": app_override,
+                    "app_id": auth_policy.app_id,
                 })),
                 output_preview: Some(serde_json::json!({
                     "status": "minted",
@@ -804,7 +915,7 @@ impl EventProcessor {
             self.telemetry.record_log(
                 if mail_err.is_none() { "INFO" } else { "WARN" },
                 &format!(
-                    "Minted magic link token for {} in storage (provider: {:?}, status: {})",
+                    "Issued authn magic-link OTP for {} (provider: {:?}, status: {})",
                     email,
                     mailer_cfg.provider,
                     if let Some(e) = mail_err { format!("mail_failed: {}", e) } else { "mail_dispatched".to_string() }

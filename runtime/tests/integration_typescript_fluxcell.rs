@@ -4,12 +4,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[tokio::test]
-async fn test_typescript_magic_link_fluxcell_full_lifecycle() {
+async fn test_typescript_echo_fluxcell_full_lifecycle() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let wasm_path = manifest_dir
         .parent()
         .expect("Workspace root")
-        .join("fluxcells/typescript/magic-link/build/release.wasm");
+        .join("fluxcells/typescript/echo/build/release.wasm");
 
     // Ensure the TypeScript fluxcell is built before testing
     if !wasm_path.exists() {
@@ -18,7 +18,7 @@ async fn test_typescript_magic_link_fluxcell_full_lifecycle() {
             .current_dir(wasm_path.parent().unwrap().parent().unwrap())
             .status()
             .expect("Failed to execute bun run build");
-        assert!(status.success(), "Failed to build TypeScript magic-link fluxcell");
+        assert!(status.success(), "Failed to build TypeScript echo fluxcell");
     }
 
     let wasm_bytes = std::fs::read(&wasm_path)
@@ -35,7 +35,7 @@ async fn test_typescript_magic_link_fluxcell_full_lifecycle() {
     let broker = Arc::new(broker);
     use futures_util::StreamExt;
     let mut broker_stream = broker
-        .subscribe(&["auth.magic_link_dispatched".to_string()], "test-group")
+        .subscribe(&["echo.dispatched".to_string()], "test-group")
         .await
         .expect("Failed to subscribe to broker");
 
@@ -49,75 +49,75 @@ async fn test_typescript_magic_link_fluxcell_full_lifecycle() {
         ..Default::default()
     };
 
-    host.register_wasm_bytes("magic-link-ts", &wasm_bytes, cfg)
+    host.register_wasm_bytes("echo-ts", &wasm_bytes, cfg)
         .expect("Failed to register TypeScript WASM fluxcell");
 
     // 1. Verify reflected subscriptions
     let subs = host
-        .get_fluxcell_subscriptions("magic-link-ts")
+        .get_fluxcell_subscriptions("echo-ts")
         .expect("Missing subscriptions");
-    assert!(subs.contains(&"auth.magic_link".to_string()));
-    assert!(subs.contains(&"mutation.requestmagiclink".to_string()));
+    assert!(subs.contains(&"echo.request".to_string()));
+    assert!(subs.contains(&"mutation.echo".to_string()));
 
     // 2. Verify reflected routes
     let routes = host
-        .get_fluxcell_routes("magic-link-ts")
+        .get_fluxcell_routes("echo-ts")
         .expect("Missing routes");
-    assert!(routes.iter().any(|r| r.relative_path == "/verify" && r.method == "GET"));
-    assert!(routes.iter().any(|r| r.relative_path == "/verify" && r.method == "POST"));
+    assert!(routes.iter().any(|r| r.relative_path == "/echo" && r.method == "GET"));
+    assert!(routes.iter().any(|r| r.relative_path == "/echo" && r.method == "POST"));
     assert!(routes.iter().any(|r| r.relative_path == "/status" && r.method == "GET"));
 
     // 3. HTTP: GET /status
     let (status, _, body) = host
-        .invoke_http("magic-link-ts", "/status", "GET", vec![], vec![])
+        .invoke_http("echo-ts", "/status", "GET", vec![], vec![])
         .expect("Failed to invoke /status");
     assert_eq!(status, 200);
     let body_str = String::from_utf8(body).expect("Valid UTF-8");
-    assert!(body_str.contains("\"magic_link_ts\""));
+    assert!(body_str.contains("\"echo_ts\""));
 
-    // 4. HTTP: GET /verify without token -> 401 Unauthorized
+    // 4. HTTP: GET /echo without message -> 400 Bad Request
     let (status, _, body) = host
-        .invoke_http("magic-link-ts", "/verify", "GET", vec![], vec![])
-        .expect("Failed to invoke /verify without token");
-    assert_eq!(status, 401);
+        .invoke_http("echo-ts", "/echo", "GET", vec![], vec![])
+        .expect("Failed to invoke /echo without message");
+    assert_eq!(status, 400);
     let body_str = String::from_utf8(body).expect("Valid UTF-8");
-    assert!(body_str.contains("INVALID_OR_EXPIRED_TOKEN"));
+    assert!(body_str.contains("MISSING_MESSAGE"));
 
-    // 5. HTTP: GET /verify?token=tok-query-123 -> 200 Verified
+    // 5. HTTP: GET /echo?message=hello-query-123 -> 200 Echoed
     let (status, _, body) = host
-        .invoke_http("magic-link-ts", "/verify?token=tok-query-123", "GET", vec![], vec![])
-        .expect("Failed to invoke /verify with query token");
+        .invoke_http("echo-ts", "/echo?message=hello-query-123", "GET", vec![], vec![])
+        .expect("Failed to invoke /echo with query message");
     assert_eq!(status, 200);
     let body_str = String::from_utf8(body).expect("Valid UTF-8");
-    assert!(body_str.contains("\"VERIFIED\""));
-    assert!(body_str.contains("tok-query-123"));
+    assert!(body_str.contains("\"ECHOED\""));
+    assert!(body_str.contains("hello-query-123"));
 
-    // 6. HTTP: POST /verify with JSON body -> 200 Verified
-    let post_body = serde_json::json!({ "token": "tok-json-456" });
+    // 6. HTTP: POST /echo with JSON body -> 200 Echoed
+    let post_body = serde_json::json!({ "message": "hello-json-456" });
     let (status, _, body) = host
         .invoke_http(
-            "magic-link-ts",
-            "/verify",
+            "echo-ts",
+            "/echo",
             "POST",
             vec![("content-type".to_string(), "application/json".to_string())],
             serde_json::to_vec(&post_body).unwrap(),
         )
-        .expect("Failed to invoke POST /verify");
+        .expect("Failed to invoke POST /echo");
     assert_eq!(status, 200);
     let body_str = String::from_utf8(body).expect("Valid UTF-8");
-    assert!(body_str.contains("\"VERIFIED\""));
-    assert!(body_str.contains("tok-json-456"));
+    assert!(body_str.contains("\"ECHOED\""));
+    assert!(body_str.contains("hello-json-456"));
 
     // 7. Event Dispatching & Outbound Broker Publish
     let event = serde_json::json!({
-        "event_id": "evt-auth-789",
+        "event_id": "evt-echo-789",
         "hlc": "1740000000000.0001",
-        "topic": "mutation.requestmagiclink",
-        "payload_json": "{\"email\":\"user@example.com\"}"
+        "topic": "mutation.echo",
+        "payload_json": "{\"message\":\"ping\"}"
     });
 
     let res = host
-        .invoke_event("magic-link-ts", &event)
+        .invoke_event("echo-ts", &event)
         .expect("Failed to invoke event");
     assert_eq!(res.get("status").and_then(|v| v.as_str()), Some("ok"));
     assert_eq!(res.get("processed").and_then(|v| v.as_bool()), Some(true));
@@ -127,8 +127,8 @@ async fn test_typescript_magic_link_fluxcell_full_lifecycle() {
         .next()
         .await
         .expect("Expected outbound broker message from guest publish()");
-    assert_eq!(published_msg.topic, "auth.magic_link_dispatched");
+    assert_eq!(published_msg.topic, "echo.dispatched");
     let pub_payload: serde_json::Value =
         serde_json::from_slice(&published_msg.payload).expect("Valid payload JSON");
-    assert_eq!(pub_payload["event_id"], "evt-auth-789");
+    assert_eq!(pub_payload["event_id"], "evt-echo-789");
 }

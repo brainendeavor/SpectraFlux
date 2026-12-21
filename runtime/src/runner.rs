@@ -279,13 +279,6 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
             if routes.is_empty() {
                 routes = match name.as_str() {
                     "authn" => crate::http::handlers::authn::authn_routes(),
-                    "magic_link" | "magic-link" => vec![
-                        RouteDefinition::new("GET", "/verify", "Verify magic link token"),
-                        RouteDefinition::new("POST", "/verify", "Redeem magic link token"),
-                        RouteDefinition::new("GET", "/status", "Auth service status"),
-                        RouteDefinition::new("GET", "/.well-known/jwks.json", "OIDC JSON Web Key Set"),
-                        RouteDefinition::new("GET", "/.well-known/openid-configuration", "OIDC Discovery document"),
-                    ],
                     "webhook" => vec![
                         RouteDefinition::new("POST", "/dispatch", "Dispatch outbound webhook"),
                         RouteDefinition::new("GET", "/health", "Webhook health check"),
@@ -306,13 +299,6 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
             // Built-in fallback routes if wasm module file doesn't exist yet
             let builtin_routes = match name.as_str() {
                 "authn" => crate::http::handlers::authn::authn_routes(),
-                "magic_link" | "magic-link" => vec![
-                    RouteDefinition::new("GET", "/verify", "Verify magic link token"),
-                    RouteDefinition::new("POST", "/verify", "Redeem magic link token"),
-                    RouteDefinition::new("GET", "/status", "Auth service status"),
-                    RouteDefinition::new("GET", "/.well-known/jwks.json", "OIDC JSON Web Key Set"),
-                    RouteDefinition::new("GET", "/.well-known/openid-configuration", "OIDC Discovery document"),
-                ],
                 "webhook" => vec![
                     RouteDefinition::new("POST", "/dispatch", "Dispatch outbound webhook"),
                     RouteDefinition::new("GET", "/health", "Webhook health check"),

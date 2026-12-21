@@ -198,13 +198,6 @@ enabled = true
 capabilities = ["db", "kv", "config", "broker", "mailer", "crypto.password", "crypto.jwt", "migrations"]
 subscriptions = ["auth.magic_link", "auth.password_reset", "mutation.requestmagiclink"]
 
-[fluxcells.magic_link]
-wasm_module = "fluxcells/magic_link.wasm"
-mount_path = "/auth"
-profile = "extended"
-enabled = true
-subscriptions = ["auth.magic_link", "mutation.requestmagiclink"]
-
 [fluxcells.webhook]
 wasm_module = "fluxcells/webhook.wasm"
 mount_path = "/api/webhooks"

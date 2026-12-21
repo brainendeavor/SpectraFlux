@@ -1,7 +1,7 @@
 //! Shared Authentication Core (`runtime::auth_core`)
 //!
 //! Provides the cryptographic, session, OTP, rate-limiting, JWT/JWKS, and PostgreSQL
-//! identity primitives shared by the built-in `authn` and `magic_link` fluxcells.
+//! identity primitives powering the built-in `authn` fluxcell.
 //!
 //! Architectural invariants:
 //! - Ephemeral state (OTPs, refresh tokens, sessions, rate-limits) lives strictly in `internal-storage`.

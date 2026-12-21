@@ -1,4 +1,4 @@
-// TypeScript / AssemblyScript Magic Link Fluxcell for SpectraFlux
+// TypeScript / AssemblyScript Echo Reference Fluxcell for SpectraFlux
 // Built on the official @spectraflux/sdk
 
 import {
@@ -20,23 +20,23 @@ const telemetry = new TelemetryBuffer(100);
 const causalGuard = new CausalGuard(1000);
 const dedup = new DeduplicationBuffer<string>(1000);
 
-export class MagicLinkFluxcell extends Fluxcell {
+export class EchoFluxcell extends Fluxcell {
   metadata(): FluxcellMetadata {
-    return new FluxcellMetadata("0.1.0", "TypeScript Magic Link Fluxcell");
+    return new FluxcellMetadata("0.1.0", "TypeScript Echo Reference Fluxcell");
   }
 
   routes(): RouteMeta[] {
     return [
-      RouteMeta.get("/verify", "Verify magic link token and exchange for session"),
-      RouteMeta.post("/verify", "API redemption of magic link token"),
-      RouteMeta.get("/status", "Auth service health and status"),
+      RouteMeta.get("/echo", "Echo message from query string"),
+      RouteMeta.post("/echo", "Echo message from JSON body"),
+      RouteMeta.get("/status", "Echo fluxcell health and status"),
     ];
   }
 
   subscriptions(): string[] {
     return [
-      "auth.magic_link",
-      "mutation.requestmagiclink",
+      "echo.request",
+      "mutation.echo",
     ];
   }
 
@@ -47,45 +47,45 @@ export class MagicLinkFluxcell extends Fluxcell {
     const cleanPath = path.indexOf("?") != -1 ? path.substring(0, path.indexOf("?")) : path;
 
     if (cleanPath == "/status") {
-      return HttpResponse.json('{"status":"ok","fluxcell":"magic_link_ts"}');
+      return HttpResponse.json('{"status":"ok","fluxcell":"echo_ts"}');
     }
 
-    if (cleanPath == "/verify") {
-      let token = "";
+    if (cleanPath == "/echo") {
+      let message = "";
 
-      // 1. Try extracting token from query string
-      const qIdx = path.indexOf("?token=");
+      // 1. Try extracting message from query string
+      const qIdx = path.indexOf("?message=");
       if (qIdx != -1) {
-        let tEnd = path.indexOf("&", qIdx + 7);
-        if (tEnd == -1) tEnd = path.length;
-        token = path.substring(qIdx + 7, tEnd);
+        let mEnd = path.indexOf("&", qIdx + 9);
+        if (mEnd == -1) mEnd = path.length;
+        message = path.substring(qIdx + 9, mEnd);
       }
 
-      // 2. Try extracting token from request body
-      if (token.length == 0 && req.body.length > 0) {
+      // 2. Try extracting message from request body
+      if (message.length == 0 && req.body.length > 0) {
         const body = req.body;
-        const tIdx = body.indexOf('"token":');
-        if (tIdx != -1) {
-          const start = body.indexOf('"', tIdx + 8);
+        const mIdx = body.indexOf('"message":');
+        if (mIdx != -1) {
+          const start = body.indexOf('"', mIdx + 10);
           if (start != -1) {
             const end = body.indexOf('"', start + 1);
             if (end != -1) {
-              token = body.substring(start + 1, end);
+              message = body.substring(start + 1, end);
             }
           }
         }
       }
 
-      if (token.length > 0) {
-        telemetry.log("INFO", "Verified magic link token", token);
+      if (message.length > 0) {
+        telemetry.log("INFO", "Echoed message", message);
         return HttpResponse.json(
-          '{"status":"VERIFIED","token":"' + token + '","session_id":"sess-' + token + '"}'
+          '{"status":"ECHOED","message":"' + message + '"}'
         );
       }
 
       return HttpResponse.json(
-        '{"error":"INVALID_OR_EXPIRED_TOKEN","message":"Token is missing or expired"}',
-        401
+        '{"error":"MISSING_MESSAGE","message":"Message parameter is required"}',
+        400
       );
     }
 
@@ -105,13 +105,13 @@ export class MagicLinkFluxcell extends Fluxcell {
     telemetry.recordProcessed();
 
     // 2. Outbound event publishing test
-    publish("auth.magic_link_dispatched", '{"event_id":"' + event.eventId + '"}');
+    publish("echo.dispatched", '{"event_id":"' + event.eventId + '"}');
 
     return '{"status":"ok","processed":true,"event_id":"' + event.eventId + '"}';
   }
 }
 
-registerFluxcell(new MagicLinkFluxcell());
+registerFluxcell(new EchoFluxcell());
 
 // Re-export C-ABI functions required by SpectraFlux Wasmtime host
 export {

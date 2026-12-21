@@ -171,32 +171,6 @@ fn default_fluxcells() -> HashMap<String, FluxcellConfig> {
         },
     );
     map.insert(
-        "magic_link".to_string(),
-        FluxcellConfig {
-            wasm_module: "fluxcells/magic_link.wasm".to_string(),
-            mount_path: "/auth".to_string(),
-            enabled: true,
-            subscriptions: Some(vec![
-                "auth.magic_link".to_string(),
-                "mutation.requestmagiclink".to_string(),
-            ]),
-            profile: Some("extended".to_string()),
-            timeout_ms: None,
-            max_memory_mb: None,
-            max_instances: None,
-            capabilities: Some(vec![
-                "db".to_string(),
-                "kv".to_string(),
-                "config".to_string(),
-                "broker".to_string(),
-                "mailer".to_string(),
-                "crypto.jwt".to_string(),
-            ]),
-            config: serde_json::json!({}),
-            apps: HashMap::new(),
-        },
-    );
-    map.insert(
         "webhook".to_string(),
         FluxcellConfig {
             wasm_module: "fluxcells/webhook.wasm".to_string(),
@@ -631,9 +605,9 @@ pub(crate) mod tests {
             url = "postgres://postgres:secret@localhost:5432/spectraflux"
             max_connections = 32
 
-            [fluxcells.magic_link]
-            wasm_module = "cells/magic_link.wasm"
-            mount_path = "/auth"
+            [fluxcells.authn]
+            wasm_module = "cells/authn.wasm"
+            mount_path = "/authn"
             enabled = true
             subscriptions = ["mutation.auth.login"]
 
@@ -656,12 +630,11 @@ pub(crate) mod tests {
         assert_eq!(cfg.database.url.as_deref(), Some("postgres://postgres:secret@localhost:5432/spectraflux"));
         assert_eq!(cfg.database.max_connections, 32);
 
-        assert_eq!(cfg.fluxcells.len(), 3);
-        assert!(cfg.fluxcells.contains_key("authn"));
-        let ml = &cfg.fluxcells["magic_link"];
-        assert_eq!(ml.mount_path, "/auth");
-        assert!(ml.enabled);
-        assert_eq!(ml.subscriptions, Some(vec!["mutation.auth.login".to_string()]));
+        assert_eq!(cfg.fluxcells.len(), 2);
+        let authn = &cfg.fluxcells["authn"];
+        assert_eq!(authn.mount_path, "/authn");
+        assert!(authn.enabled);
+        assert_eq!(authn.subscriptions, Some(vec!["mutation.auth.login".to_string()]));
 
         let wh = &cfg.fluxcells["webhook"];
         assert_eq!(wh.mount_path, "/api/webhooks");

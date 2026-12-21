@@ -1,7 +1,7 @@
 {
-  "name": "fluxcell-magic-link-ts",
+  "name": "fluxcell-echo-ts",
   "version": "0.1.0",
-  "description": "TypeScript AssemblyScript Magic Link Fluxcell for SpectraFlux",
+  "description": "TypeScript AssemblyScript Echo Reference Fluxcell for SpectraFlux",
   "type": "module",
   "scripts": {
     "build": "bun run ../../../sdks/typescript/bin/build.mjs",
