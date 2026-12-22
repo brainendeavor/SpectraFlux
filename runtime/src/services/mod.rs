@@ -80,6 +80,7 @@ impl RegisteredService {
             .redirect(reqwest::redirect::Policy::none())
             .pool_idle_timeout(Duration::from_secs(90))
             .tcp_keepalive(Duration::from_secs(30))
+            .danger_accept_invalid_certs(config.allow_self_signed_certs)
             .build()
             .map_err(|e| anyhow!("Failed to build HTTP client for service '{}': {}", name_str, e))?;
 
@@ -685,5 +686,25 @@ mod tests {
         // Relative path without leading '/' appends to base_url
         let u4 = resolve_health_url("http://127.0.0.1:8080/api/v1", "status").unwrap();
         assert_eq!(u4.as_str(), "http://127.0.0.1:8080/api/v1/status");
+    }
+
+    #[test]
+    fn test_service_config_allow_self_signed_certs() {
+        let default_cfg: ServiceConfig =
+            serde_json::from_str(r#"{"url":"https://192.168.1.10:8787"}"#).unwrap();
+        assert!(!default_cfg.allow_self_signed_certs);
+
+        let opt_in: ServiceConfig = serde_json::from_str(
+            r#"{"url":"https://192.168.1.10:8787","allow_self_signed_certs":true}"#,
+        )
+        .unwrap();
+        assert!(opt_in.allow_self_signed_certs);
+        assert!(RegisteredService::new("busbar", opt_in).is_ok());
+
+        let alias_cfg: ServiceConfig = serde_json::from_str(
+            r#"{"url":"https://192.168.1.10:8787","danger_accept_invalid_certs":true}"#,
+        )
+        .unwrap();
+        assert!(alias_cfg.allow_self_signed_certs);
     }
 }

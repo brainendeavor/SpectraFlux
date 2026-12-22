@@ -408,6 +408,7 @@ impl FluxConfig {
                     "auth_token_env": svc.auth_token_env,
                     "health_check_path": svc.health_check_path,
                     "health_check_query": svc.health_check_query,
+                    "allow_self_signed_certs": svc.allow_self_signed_certs,
                     "circuit_breaker": svc.circuit_breaker,
                     "header_keys": header_keys,
                 }),

@@ -65,6 +65,12 @@ pub struct ServiceConfig {
     pub health_check_path: Option<String>,
     #[serde(default)]
     pub health_check_query: Option<String>,
+    #[serde(
+        default,
+        alias = "danger_accept_invalid_certs",
+        alias = "insecure_skip_verify"
+    )]
+    pub allow_self_signed_certs: bool,
 }
 
 impl Default for ServiceConfig {
@@ -78,6 +84,7 @@ impl Default for ServiceConfig {
             circuit_breaker: None,
             health_check_path: None,
             health_check_query: None,
+            allow_self_signed_certs: false,
         }
     }
 }
