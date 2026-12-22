@@ -167,19 +167,7 @@ impl EventProcessor {
                         msg.topic.split('.').last().unwrap_or("unknown").to_string()
                     });
 
-                let inp = if let Some(data) = val.pointer("/data") {
-                    data.pointer("/variables")
-                        .or_else(|| data.pointer("/input"))
-                        .cloned()
-                        .unwrap_or_else(|| data.clone())
-                } else {
-                    val.pointer("/gql/jsonBody")
-                        .or_else(|| val.pointer("/gql/variables"))
-                        .or_else(|| val.pointer("/variables"))
-                        .or_else(|| val.pointer("/request/gql/jsonBody"))
-                        .cloned()
-                        .unwrap_or_else(|| val.clone())
-                };
+                let inp = resolve_event_vars(&val).clone();
 
                 (cid, h, op, inp)
             } else {
@@ -424,34 +412,11 @@ impl EventProcessor {
         if let Some(dep) = &self.deployer {
             if msg.topic.ends_with("deployfluxcell") || msg.topic == "deployer.deploy" {
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&msg.payload) {
-                    let name = val
-                        .pointer("/request/gql/jsonBody/variables/name")
-                        .or_else(|| val.pointer("/variables/name"))
-                        .or_else(|| val.pointer("/name"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    let artifact_url = val
-                        .pointer("/request/gql/jsonBody/variables/artifactUrl")
-                        .or_else(|| val.pointer("/request/gql/jsonBody/variables/artifact_url"))
-                        .or_else(|| val.pointer("/variables/artifactUrl"))
-                        .or_else(|| val.pointer("/artifact_url"))
-                        .or_else(|| val.pointer("/artifactUrl"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    let sha256 = val
-                        .pointer("/request/gql/jsonBody/variables/sha256")
-                        .or_else(|| val.pointer("/variables/sha256"))
-                        .or_else(|| val.pointer("/sha256"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    let mount_path = val
-                        .pointer("/request/gql/jsonBody/variables/mountPath")
-                        .or_else(|| val.pointer("/request/gql/jsonBody/variables/mount_path"))
-                        .or_else(|| val.pointer("/variables/mountPath"))
-                        .or_else(|| val.pointer("/mount_path"))
-                        .or_else(|| val.pointer("/mountPath"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
+                    let vars = resolve_event_vars(&val);
+                    let name = get_str(vars, &["name"]).unwrap_or_default();
+                    let artifact_url = get_str(vars, &["artifactUrl", "artifact_url"]).unwrap_or_default();
+                    let sha256 = get_str(vars, &["sha256"]).unwrap_or_default();
+                    let mount_path = get_str(vars, &["mountPath", "mount_path"]).unwrap_or_default();
 
                     if !name.is_empty() && !artifact_url.is_empty() && !sha256.is_empty() {
                         log::info!(
@@ -463,10 +428,10 @@ impl EventProcessor {
                         // remote artifact download & SHA-256 verification complete.
                         match dep
                             .stage_remote_artifact(
-                                name,
-                                artifact_url,
-                                sha256,
-                                mount_path,
+                                &name,
+                                &artifact_url,
+                                &sha256,
+                                &mount_path,
                                 None,
                                 None,
                                 None,
@@ -484,20 +449,11 @@ impl EventProcessor {
                 }
             } else if msg.topic.ends_with("activatefluxcell") || msg.topic == "deployer.activate" {
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&msg.payload) {
-                    let name = val
-                        .pointer("/request/gql/jsonBody/variables/name")
-                        .or_else(|| val.pointer("/variables/name"))
-                        .or_else(|| val.pointer("/name"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    let sha256 = val
-                        .pointer("/request/gql/jsonBody/variables/sha256")
-                        .or_else(|| val.pointer("/variables/sha256"))
-                        .or_else(|| val.pointer("/sha256"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
+                    let vars = resolve_event_vars(&val);
+                    let name = get_str(vars, &["name"]).unwrap_or_default();
+                    let sha256 = get_str(vars, &["sha256"]).unwrap_or_default();
                     if !name.is_empty() && !sha256.is_empty() {
-                        match dep.activate(name, sha256) {
+                        match dep.activate(&name, &sha256) {
                             Ok(rec) => log::info!("Activated fluxcell '{}' into production", rec.name),
                             Err(e) => log::error!("Failed to activate fluxcell '{}': {}", name, e),
                         }
@@ -515,21 +471,9 @@ impl EventProcessor {
 
             let payload_val: Option<serde_json::Value> = serde_json::from_slice(&msg.payload).ok();
             let payload_ref = payload_val.as_ref();
+            let vars = payload_ref.map(resolve_event_vars);
 
-            let app_override = payload_ref.and_then(|val| {
-                val.pointer("/request/gql/jsonBody/variables/app_id")
-                    .or_else(|| val.pointer("/request/gql/jsonBody/variables/app"))
-                    .or_else(|| val.pointer("/request/gql/jsonBody/variables/tenant"))
-                    .or_else(|| val.pointer("/variables/app_id"))
-                    .or_else(|| val.pointer("/variables/app"))
-                    .or_else(|| val.pointer("/variables/tenant"))
-                    .or_else(|| val.pointer("/app_id"))
-                    .or_else(|| val.pointer("/app"))
-                    .or_else(|| val.pointer("/tenant"))
-                    .or_else(|| val.pointer("/appName"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            });
+            let app_override = vars.and_then(|v| get_str(v, &["app_id", "app", "tenant"]));
 
             let auth_policy = if let Some(ds) = &self.dynamic_state {
                 let s = ds.load();
@@ -590,13 +534,7 @@ impl EventProcessor {
                 }
             }
 
-            let email_opt = payload_ref.and_then(|val| {
-                val.pointer("/request/gql/jsonBody/variables/email")
-                    .or_else(|| val.pointer("/variables/email"))
-                    .or_else(|| val.pointer("/email"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().to_string())
-            });
+            let email_opt = vars.and_then(|v| get_str(v, &["email"]));
 
             let email = match email_opt {
                 Some(e) => {
@@ -749,42 +687,17 @@ impl EventProcessor {
                 existing_user_id = existing.map(|u| u.id.to_string());
             }
 
-            let redirect_uri = payload_ref.and_then(|val| {
-                val.pointer("/request/gql/jsonBody/variables/redirectUri")
-                    .or_else(|| val.pointer("/request/gql/jsonBody/variables/redirect_uri"))
-                    .or_else(|| val.pointer("/variables/redirectUri"))
-                    .or_else(|| val.pointer("/variables/redirect_uri"))
-                    .or_else(|| val.pointer("/redirect_uri"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            });
-
-            let app_name_override = payload_ref.and_then(|val| {
-                val.pointer("/request/gql/jsonBody/variables/appName")
-                    .or_else(|| val.pointer("/variables/appName"))
-                    .or_else(|| val.pointer("/branding/appName"))
-                    .or_else(|| val.pointer("/appName"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            });
-
-            let logo_url_override = payload_ref.and_then(|val| {
-                val.pointer("/request/gql/jsonBody/variables/logoUrl")
-                    .or_else(|| val.pointer("/variables/logoUrl"))
-                    .or_else(|| val.pointer("/branding/logoUrl"))
-                    .or_else(|| val.pointer("/logoUrl"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            });
-
-            let accent_color_override = payload_ref.and_then(|val| {
-                val.pointer("/request/gql/jsonBody/variables/accentColor")
-                    .or_else(|| val.pointer("/variables/accentColor"))
-                    .or_else(|| val.pointer("/branding/accentColor"))
-                    .or_else(|| val.pointer("/accentColor"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            });
+            let redirect_uri = vars.and_then(|v| get_str(v, &["redirectUri", "redirect_uri"]));
+            let branding_obj = vars.and_then(|v| v.get("branding").filter(|b| b.is_object()));
+            let app_name_override = vars
+                .and_then(|v| get_str(v, &["appName"]))
+                .or_else(|| branding_obj.and_then(|b| get_str(b, &["appName"])));
+            let logo_url_override = vars
+                .and_then(|v| get_str(v, &["logoUrl"]))
+                .or_else(|| branding_obj.and_then(|b| get_str(b, &["logoUrl"])));
+            let accent_color_override = vars
+                .and_then(|v| get_str(v, &["accentColor"]))
+                .or_else(|| branding_obj.and_then(|b| get_str(b, &["accentColor"])));
 
             let otp_ttl = auth_policy.magic_link_ttl_secs;
             let kv_start = std::time::Instant::now();
@@ -926,6 +839,42 @@ impl EventProcessor {
     }
 }
 
+/// Resolves the canonical variables/fields object from any supported Spectra broker envelope:
+/// 1. Mode A TerminalEvent: `/request/gql/jsonBody/variables`
+/// 2. CloudEvent 1.0 (Mode B): `/data/variables` or `/data/input`
+/// 3. Raw RequestInfo: `/gql/jsonBody/variables` or `/gql/variables`
+/// 4. Direct GraphQL body: `/variables`
+/// 5. CloudEvent flat data object: `/data`
+/// 6. Flat JSON payload: root object itself
+fn resolve_event_vars(val: &serde_json::Value) -> &serde_json::Value {
+    const CANDIDATE_ROOTS: &[&str] = &[
+        "/request/gql/jsonBody/variables",
+        "/data/variables",
+        "/data/input",
+        "/gql/jsonBody/variables",
+        "/gql/variables",
+        "/variables",
+        "/data",
+    ];
+    for ptr in CANDIDATE_ROOTS {
+        if let Some(obj) = val.pointer(ptr).filter(|v| v.is_object()) {
+            return obj;
+        }
+    }
+    val
+}
+
+/// Reads the first non-empty trimmed string value matching any of `keys` from `obj`.
+fn get_str(obj: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| {
+        obj.get(*k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
+}
+
 /// Extracts the age in seconds of a broker event from its CloudEvents `time` / `timestamp` / `createdAt`
 /// or SpectraGQL HLC timestamp (`<epoch_ms>.<logical>` or `<epoch_secs>-<logical>`).
 /// Returns `None` if no valid timestamp is present (or if the event timestamp is in the future).
@@ -1054,6 +1003,47 @@ mod tests {
         );
         let age_hlc = extract_event_age_secs(&msg_hlc, Some(&payload_hlc)).unwrap();
         assert!(age_hlc >= 1795 && age_hlc <= 1810, "expected ~1800s age, got {}", age_hlc);
+    }
+
+    #[test]
+    fn test_resolve_event_vars_across_all_envelopes() {
+        let cases = [
+            // 1. Mode A TerminalEvent
+            serde_json::json!({
+                "request": { "gql": { "jsonBody": { "variables": { "email": "alice@example.com", "tenant": "acme" } } } }
+            }),
+            // 2. Mode B CloudEvent 1.0 (SpectraGQL NATS/Kafka/Redis)
+            serde_json::json!({
+                "specversion": "1.0",
+                "id": "evt-1",
+                "data": { "query": "mutation {}", "variables": { "email": "alice@example.com", "tenant": "acme" } }
+            }),
+            // 3. Raw RequestInfo
+            serde_json::json!({
+                "gql": { "jsonBody": { "variables": { "email": "alice@example.com", "tenant": "acme" } } }
+            }),
+            // 4. Direct GraphQL body
+            serde_json::json!({
+                "query": "mutation {}",
+                "variables": { "email": "alice@example.com", "tenant": "acme" }
+            }),
+            // 5. Flat CloudEvent data object
+            serde_json::json!({
+                "specversion": "1.0",
+                "data": { "email": "alice@example.com", "tenant": "acme" }
+            }),
+            // 6. Flat JSON payload
+            serde_json::json!({
+                "email": "alice@example.com",
+                "tenant": "acme"
+            }),
+        ];
+
+        for (idx, envelope) in cases.iter().enumerate() {
+            let vars = resolve_event_vars(envelope);
+            assert_eq!(get_str(vars, &["email"]).as_deref(), Some("alice@example.com"), "case {} email", idx);
+            assert_eq!(get_str(vars, &["app_id", "app", "tenant"]).as_deref(), Some("acme"), "case {} tenant", idx);
+        }
     }
 }
 
