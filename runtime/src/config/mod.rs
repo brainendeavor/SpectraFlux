@@ -395,6 +395,25 @@ impl FluxConfig {
             );
         }
 
+        let mut svcs = serde_json::Map::new();
+        for (name, svc) in &self.services {
+            let mut header_keys: Vec<&String> = svc.headers.keys().collect();
+            header_keys.sort();
+            svcs.insert(
+                name.clone(),
+                serde_json::json!({
+                    "url": svc.url,
+                    "service_type": svc.service_type,
+                    "timeout_ms": svc.timeout_ms,
+                    "auth_token_env": svc.auth_token_env,
+                    "health_check_path": svc.health_check_path,
+                    "health_check_query": svc.health_check_query,
+                    "circuit_breaker": svc.circuit_breaker,
+                    "header_keys": header_keys,
+                }),
+            );
+        }
+
         serde_json::json!({
             "configSource": config_source,
             "host": self.host,
@@ -421,6 +440,7 @@ impl FluxConfig {
             "databases": dbs,
             "profiles": self.profiles,
             "fluxcells": fcells,
+            "services": svcs,
             "deployer": {
                 "enabled": self.deployer.enabled,
                 "storageDir": self.deployer.storage_dir,

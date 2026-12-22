@@ -250,90 +250,61 @@ impl RegisteredService {
 
     /// Executes a health check probe against this microservice upstream
     pub async fn check_health(&self) -> ServiceHealthReport {
-        let start = std::time::Instant::now();
-        let (method, parsed_url, body_opt, probe_endpoint) = match self.config.service_type {
+        match self.config.service_type {
             ServiceType::Rest => {
-                let path = self.config.health_check_path.as_deref().unwrap_or("/health");
-                let clean_base = self.config.url.trim_end_matches('/');
-                let clean_path = if path.starts_with('/') {
-                    path.to_string()
-                } else if path.is_empty() {
-                    String::new()
+                if let Some(ref path) = self.config.health_check_path {
+                    self.probe_http_endpoint(reqwest::Method::GET, path, None).await
                 } else {
-                    format!("/{}", path)
-                };
-                let full_url = format!("{}{}", clean_base, clean_path);
-                match reqwest::Url::parse(&full_url) {
-                    Ok(u) => (reqwest::Method::GET, u, None, full_url),
-                    Err(e) => {
-                        return ServiceHealthReport {
-                            name: self.name.clone(),
-                            status: HealthState::Unhealthy,
-                            service_type: self.config.service_type,
-                            endpoint: full_url,
-                            http_status: None,
-                            latency_ms: start.elapsed().as_millis() as u64,
-                            circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
-                            error: Some(format!("Invalid URL: {}", e)),
-                            raw_response: None,
-                        };
+                    let primary = self.probe_http_endpoint(reqwest::Method::GET, "/health", None).await;
+                    if primary.http_status == Some(404) {
+                        let fallback = self.probe_http_endpoint(reqwest::Method::GET, "/healthz", None).await;
+                        if fallback.status == HealthState::Healthy || fallback.http_status != Some(404) {
+                            return fallback;
+                        }
                     }
+                    primary
                 }
             }
             ServiceType::Gql => {
                 if let Some(ref path) = self.config.health_check_path {
-                    let clean_base = self.config.url.trim_end_matches('/');
-                    let clean_path = if path.starts_with('/') {
-                        path.to_string()
-                    } else if path.is_empty() {
-                        String::new()
-                    } else {
-                        format!("/{}", path)
-                    };
-                    let full_url = format!("{}{}", clean_base, clean_path);
-                    match reqwest::Url::parse(&full_url) {
-                        Ok(u) => (reqwest::Method::GET, u, None, full_url),
-                        Err(e) => {
-                            return ServiceHealthReport {
-                                name: self.name.clone(),
-                                status: HealthState::Unhealthy,
-                                service_type: self.config.service_type,
-                                endpoint: full_url,
-                                http_status: None,
-                                latency_ms: start.elapsed().as_millis() as u64,
-                                circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
-                                error: Some(format!("Invalid URL: {}", e)),
-                                raw_response: None,
-                            };
-                        }
-                    }
+                    self.probe_http_endpoint(reqwest::Method::GET, path, None).await
                 } else {
-                    let full_url = self.config.url.clone();
                     let query_str = self
                         .config
                         .health_check_query
                         .as_deref()
                         .unwrap_or("{ __typename }");
                     let body = serde_json::json!({ "query": query_str }).to_string();
-                    match reqwest::Url::parse(&full_url) {
-                        Ok(u) => (reqwest::Method::POST, u, Some(body), full_url),
-                        Err(e) => {
-                            return ServiceHealthReport {
-                                name: self.name.clone(),
-                                status: HealthState::Unhealthy,
-                                service_type: self.config.service_type,
-                                endpoint: full_url,
-                                http_status: None,
-                                latency_ms: start.elapsed().as_millis() as u64,
-                                circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
-                                error: Some(format!("Invalid URL: {}", e)),
-                                raw_response: None,
-                            };
-                        }
-                    }
+                    self.probe_http_endpoint(reqwest::Method::POST, "", Some(body)).await
                 }
             }
+        }
+    }
+
+    async fn probe_http_endpoint(
+        &self,
+        method: reqwest::Method,
+        health_path: &str,
+        body_opt: Option<String>,
+    ) -> ServiceHealthReport {
+        let start = std::time::Instant::now();
+        let parsed_url = match resolve_health_url(&self.config.url, health_path) {
+            Ok(u) => u,
+            Err(e) => {
+                return ServiceHealthReport {
+                    name: self.name.clone(),
+                    status: HealthState::Unhealthy,
+                    service_type: self.config.service_type,
+                    endpoint: format!("{}{}", self.config.url, health_path),
+                    http_status: None,
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    circuit_breaker: format!("{:?}", self.circuit_breaker.state()).to_lowercase(),
+                    error: Some(format!("Invalid URL: {}", e)),
+                    raw_response: None,
+                };
+            }
         };
+        let probe_endpoint = parsed_url.to_string();
 
         // SSRF check on probe target
         if let Some(host) = parsed_url.host_str() {
@@ -611,6 +582,34 @@ impl std::fmt::Debug for ServiceRegistry {
     }
 }
 
+/// Resolves a health check path against a registered service's base URL.
+///
+/// - Empty `health_path` returns `base_url` unchanged (used for GraphQL `POST` probes).
+/// - Full `http://` or `https://` URLs are parsed directly.
+/// - Leading-`/` paths (e.g. `"/healthz"`) resolve against the service's origin
+///   (so `http://host:8000/graphql` + `"/healthz"` becomes `http://host:8000/healthz`).
+/// - Relative paths without a leading `/` are appended to `base_url`.
+pub fn resolve_health_url(base_url: &str, health_path: &str) -> Result<reqwest::Url> {
+    let trimmed_path = health_path.trim();
+    if trimmed_path.starts_with("http://") || trimmed_path.starts_with("https://") {
+        return reqwest::Url::parse(trimmed_path)
+            .map_err(|e| anyhow!("Invalid health URL '{}': {}", trimmed_path, e));
+    }
+    let base = reqwest::Url::parse(base_url.trim())
+        .map_err(|e| anyhow!("Invalid base URL '{}': {}", base_url, e))?;
+    if trimmed_path.is_empty() {
+        return Ok(base);
+    }
+    if trimmed_path.starts_with('/') {
+        return base
+            .join(trimmed_path)
+            .map_err(|e| anyhow!("Failed resolving origin-relative path '{}': {}", trimmed_path, e));
+    }
+    let combined = format!("{}/{}", base_url.trim().trim_end_matches('/'), trimmed_path);
+    reqwest::Url::parse(&combined)
+        .map_err(|e| anyhow!("Invalid combined health URL '{}': {}", combined, e))
+}
+
 /// Checks if a host name or IP string matches forbidden cloud metadata endpoints
 pub fn is_cloud_metadata_host(host: &str) -> bool {
     let trimmed = host.trim().to_lowercase();
@@ -668,5 +667,23 @@ mod tests {
         assert_eq!(registry.list(), vec!["billing".to_string()]);
         assert!(registry.get("billing").is_some());
         assert!(registry.get("nonexistent").is_none());
+    }
+
+    #[test]
+    fn test_resolve_health_url_origin_and_relative() {
+        // Leading '/' resolves against origin, not appended to /graphql
+        let u1 = resolve_health_url("http://192.168.197.246:8000/graphql", "/healthz").unwrap();
+        assert_eq!(u1.as_str(), "http://192.168.197.246:8000/healthz");
+
+        let u2 = resolve_health_url("http://192.168.197.246:4000/graphql", "/health").unwrap();
+        assert_eq!(u2.as_str(), "http://192.168.197.246:4000/health");
+
+        // Empty path preserves full GraphQL endpoint URL
+        let u3 = resolve_health_url("http://192.168.197.246:4000/graphql", "").unwrap();
+        assert_eq!(u3.as_str(), "http://192.168.197.246:4000/graphql");
+
+        // Relative path without leading '/' appends to base_url
+        let u4 = resolve_health_url("http://127.0.0.1:8080/api/v1", "status").unwrap();
+        assert_eq!(u4.as_str(), "http://127.0.0.1:8080/api/v1/status");
     }
 }
