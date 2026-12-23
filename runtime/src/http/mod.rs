@@ -562,7 +562,8 @@ where
                 "deployer",
                 "authn_roles",
                 "diagnostics",
-                "lockdown"
+                "lockdown",
+                "detections"
             ]
         });
         return Ok(handlers::json_response(hyper::StatusCode::OK, payload.to_string()));
@@ -570,6 +571,8 @@ where
 
     if is_deployer_route {
         if !handlers::admin::is_deployer_authorized(req.headers(), query_string.as_deref()) {
+            crate::auth_core::detections::FluxSecurityDetections::global()
+                .record_admin_auth_failure(&path);
             let env = crate::error_codes::FLUX_CFG_0002
                 .envelope("Deployer endpoint requires valid FLUX_ADMIN_TOKEN")
                 .with_context(serde_json::json!({ "path": path }));
@@ -577,6 +580,8 @@ where
         }
     } else if is_admin_api_route {
         if !handlers::admin::is_admin_authorized(req.headers(), query_string.as_deref()) {
+            crate::auth_core::detections::FluxSecurityDetections::global()
+                .record_admin_auth_failure(&path);
             let env = crate::error_codes::FLUX_CFG_0001
                 .envelope("Admin endpoint requires valid FLUX_ADMIN_TOKEN")
                 .with_context(serde_json::json!({ "path": path }));
@@ -602,6 +607,8 @@ where
             .map(|ds| ds.load().config.admin.enable_ui)
             .unwrap_or(true);
         if !ui_enabled {
+            crate::auth_core::detections::FluxSecurityDetections::global()
+                .record_admin_quarantine_hit(&path);
             return Ok(handlers::error_response(
                 hyper::StatusCode::NOT_FOUND,
                 "UI_DISABLED",
@@ -673,6 +680,107 @@ where
             req.headers(),
             query_string.as_deref(),
             deployer.as_ref(),
+        ));
+    }
+    if path == "/admin/api/v1/security/detections" && method == "GET" {
+        use crate::auth_core::detections::{FluxSecurityDetections, PostureCheck};
+        let auth_token_set = std::env::var("FLUX_ADMIN_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .is_some();
+        let trust_proxy = std::env::var("FLUX_TRUST_PROXY_HEADERS")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        let attestation_enforced = std::env::var("FLUX_REQUIRE_ATTESTATION")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+        let ui_enabled = dynamic_state
+            .as_ref()
+            .map(|ds| ds.load().config.admin.enable_ui)
+            .unwrap_or(true);
+        let uses_hs256 = dynamic_state
+            .as_ref()
+            .map(|ds| ds.load().config.auth.signing.alg.eq_ignore_ascii_case("hs256"))
+            .unwrap_or(false);
+        let delivery_is_cookie = dynamic_state
+            .as_ref()
+            .map(|ds| matches!(ds.load().config.auth.delivery_mode, crate::config::auth::TokenDeliveryMode::Cookie))
+            .unwrap_or(false);
+
+        let posture = vec![
+            PostureCheck {
+                id: "FLUX-POSTURE-01".to_string(),
+                vector_id: "V10".to_string(),
+                status: if auth_token_set { "pass" } else { "fail" }.to_string(),
+                title: "FLUX_ADMIN_TOKEN configured".to_string(),
+                detail: if auth_token_set {
+                    "FLUX_ADMIN_TOKEN is configured (fail-closed control plane)".to_string()
+                } else {
+                    "FLUX_ADMIN_TOKEN is unset; control-plane endpoints fail closed".to_string()
+                },
+                remediation: "Set FLUX_ADMIN_TOKEN in SpectraFlux and SpectraConsole".to_string(),
+            },
+            PostureCheck {
+                id: "FLUX-POSTURE-02".to_string(),
+                vector_id: "V3".to_string(),
+                status: if !trust_proxy { "pass" } else { "warn" }.to_string(),
+                title: "Proxy IP header trust gating".to_string(),
+                detail: if !trust_proxy {
+                    "FLUX_TRUST_PROXY_HEADERS is false; untrusted X-Forwarded-For headers are ignored".to_string()
+                } else {
+                    "FLUX_TRUST_PROXY_HEADERS is true; ensure outer edge strips client-supplied proxy headers".to_string()
+                },
+                remediation: "Keep FLUX_TRUST_PROXY_HEADERS=false unless behind a trusted edge load balancer".to_string(),
+            },
+            PostureCheck {
+                id: "FLUX-POSTURE-03".to_string(),
+                vector_id: "V9".to_string(),
+                status: if uses_hs256 { "warn" } else { "pass" }.to_string(),
+                title: "Asymmetric RS256/EdDSA signing preferred".to_string(),
+                detail: if uses_hs256 {
+                    "Auth signing uses symmetric HS256".to_string()
+                } else {
+                    "Auth signing uses asymmetric RS256/EdDSA with JWKS".to_string()
+                },
+                remediation: "Use [auth.signing] alg = \"RS256\" or \"EdDSA\"".to_string(),
+            },
+            PostureCheck {
+                id: "FLUX-POSTURE-04".to_string(),
+                vector_id: "V8".to_string(),
+                status: if delivery_is_cookie { "pass" } else { "warn" }.to_string(),
+                title: "HttpOnly cookie refresh delivery".to_string(),
+                detail: if delivery_is_cookie {
+                    "Refresh tokens are delivered exclusively via HttpOnly cookies".to_string()
+                } else {
+                    "delivery_mode returns refresh tokens in JSON responses (higher XSS exposure if stored in localStorage)".to_string()
+                },
+                remediation: "Set [auth] delivery_mode = \"cookie\" and cookie_same_site = \"Strict\" for browser SPAs".to_string(),
+            },
+            PostureCheck {
+                id: "FLUX-POSTURE-05".to_string(),
+                vector_id: "V10".to_string(),
+                status: if !ui_enabled { "pass" } else { "warn" }.to_string(),
+                title: "Embedded admin UI quarantine".to_string(),
+                detail: if !ui_enabled {
+                    "admin.enable_ui is false (managed by SpectraConsole)".to_string()
+                } else {
+                    "admin.enable_ui is true; disable when managed by SpectraConsole".to_string()
+                },
+                remediation: "Set FLUX__ADMIN__ENABLE_UI=false when deploying behind SpectraConsole".to_string(),
+            },
+        ];
+
+        let report = FluxSecurityDetections::global().build_report(
+            Vec::new(),
+            Vec::new(),
+            posture,
+            attestation_enforced,
+        );
+        return Ok(handlers::json_response(
+            hyper::StatusCode::OK,
+            serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string()),
         ));
     }
     if (path == "/_flux/debug/diagnostics" || path == "/admin/api/v1/diagnostics") && method == "GET" {

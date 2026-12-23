@@ -54,13 +54,23 @@ fn extract_header(headers: &[(String, String)], name: &str) -> Option<String> {
 }
 
 fn extract_client_ip(headers: &[(String, String)]) -> String {
-    for target in ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"] {
-        if let Some(val) = extract_header(headers, target) {
-            let first = val.split(',').next().unwrap_or("").trim();
-            if !first.is_empty() {
-                return first.to_string();
+    let trust_proxy = std::env::var("FLUX_TRUST_PROXY_HEADERS")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+
+    if trust_proxy {
+        for target in ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"] {
+            if let Some(val) = extract_header(headers, target) {
+                let first = val.split(',').next().unwrap_or("").trim();
+                if !first.is_empty() {
+                    return first.to_string();
+                }
             }
         }
+    }
+    if let Some(peer) = extract_header(headers, "x-spectra-peer-ip") {
+        return peer;
     }
     "unknown".to_string()
 }
@@ -493,10 +503,25 @@ pub async fn handle_http(
 
     // 8. `POST /refresh`
     if method.eq_ignore_ascii_case("POST") && clean_path == "/refresh" {
-        let refresh_tok = body_json
+        let body_tok = body_json
             .as_ref()
-            .and_then(|v| v.get("refresh_token").and_then(|s| s.as_str()).map(|s| s.to_string()))
-            .or_else(|| extract_cookie_value(&headers, &policy.cookie_name));
+            .and_then(|v| v.get("refresh_token").and_then(|s| s.as_str()).map(|s| s.to_string()));
+        let using_cookie = body_tok.is_none();
+        if using_cookie {
+            if let Some(sfs) = extract_header(&headers, "sec-fetch-site") {
+                if sfs.eq_ignore_ascii_case("cross-site") {
+                    return json_resp(
+                        403,
+                        serde_json::json!({
+                            "error": "CSRF_ORIGIN_DENIED",
+                            "error_code": "FLUX-SEC-0006",
+                            "message": "Cross-site cookie refresh request rejected."
+                        }),
+                    );
+                }
+            }
+        }
+        let refresh_tok = body_tok.or_else(|| extract_cookie_value(&headers, &policy.cookie_name));
         let Some(tok) = refresh_tok else {
             return json_resp(401, serde_json::json!({ "error": "MISSING_REFRESH_TOKEN", "message": "Refresh token is required." }));
         };
@@ -1044,5 +1069,36 @@ mod tests {
             })).unwrap(),
         ).await;
         assert_eq!(status, 403);
+    }
+
+    #[test]
+    fn test_v3_extract_client_ip_ignores_spoofed_xff_by_default() {
+        // Without FLUX_TRUST_PROXY_HEADERS=true, spoofed X-Forwarded-For / CF-Connecting-IP must be ignored
+        let headers = vec![
+            ("cf-connecting-ip".to_string(), "198.51.100.77".to_string()),
+            ("x-forwarded-for".to_string(), "203.0.113.88, 10.0.0.1".to_string()),
+            ("x-spectra-peer-ip".to_string(), "10.0.0.42".to_string()),
+        ];
+        assert_eq!(extract_client_ip(&headers), "10.0.0.42");
+    }
+
+    #[tokio::test]
+    async fn test_v8_cookie_refresh_blocks_cross_site_csrf_flux_sec_0006() {
+        let host = MockAuthHost::new(SignupMode::Open);
+        let (status, _, body) = handle_http(
+            &host,
+            "POST",
+            "/refresh",
+            vec![
+                ("cookie".to_string(), "spectra_refresh=rt-1".to_string()),
+                ("sec-fetch-site".to_string(), "cross-site".to_string()),
+            ],
+            vec![],
+        )
+        .await;
+        assert_eq!(status, 403);
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "CSRF_ORIGIN_DENIED");
+        assert_eq!(json["error_code"], "FLUX-SEC-0006");
     }
 }

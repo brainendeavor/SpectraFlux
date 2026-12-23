@@ -28,6 +28,15 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 | [`FLUX-DEP-0002`](#flux-dep-0002) | `dep` | `error` | `error` | HTTP 400 (Deployer Integrity) | Fluxcell Artifact Integrity or Validation Failed |
 | [`FLUX-DEP-0004`](#flux-dep-0004) | `dep` | `error` | `error` | HTTP 400 (Deployer Mount) | Fluxcell Mount Path Reserved or Collision |
 | [`FLUX-DEP-0005`](#flux-dep-0005) | `dep` | `error` | `error` | HTTP 400 (Deployer Activation) | Fluxcell Activation or Removal Failed |
+| [`FLUX-SEC-0001`](#flux-sec-0001) | `sec` | `error` | `critical` | HTTP Dispatch Security (V1) | Unattested or Missing Gateway Identity Headers |
+| [`FLUX-SEC-0002`](#flux-sec-0002) | `sec` | `alert` | `warning` | AuthN Security Detection (V3) | Untrusted Proxy IP Header Spoof Attempt Ignored |
+| [`FLUX-SEC-0003`](#flux-sec-0003) | `sec` | `alert` | `warning` | AuthN Security Detection (V3) | AuthN Rate Limit Triggered |
+| [`FLUX-SEC-0004`](#flux-sec-0004) | `sec` | `alert` | `error` | AuthN Security Detection (V3) | AuthN Account Lockout Triggered |
+| [`FLUX-SEC-0005`](#flux-sec-0005) | `sec` | `alert` | `critical` | AuthN Security Detection (V8) | Compromised Refresh Token Reuse Detected |
+| [`FLUX-SEC-0006`](#flux-sec-0006) | `sec` | `error` | `error` | AuthN Security Detection (V8) | Cross-Site Cookie Auth CSRF Rejected |
+| [`FLUX-SEC-0007`](#flux-sec-0007) | `sec` | `alert` | `critical` | AuthN Security Detection (V9) | Forged JWT Suspected (Unknown Session ID) |
+| [`FLUX-SEC-0008`](#flux-sec-0008) | `sec` | `alert` | `error` | Control-Plane Security Detection (V10) | Unauthorized Control-Plane Admin or Deployer Request |
+| [`FLUX-SEC-0009`](#flux-sec-0009) | `sec` | `alert` | `info` | Control-Plane Security Detection (V10) | Quarantined Embedded Admin UI Hit |
 | [`FLUX-ALT-0001`](#flux-alt-0001) | `alt` | `alert` | `critical` | Runtime Alert (Circuit Breaker) | Fluxcell Circuit Breaker Tripped Open |
 | [`FLUX-ALT-0002`](#flux-alt-0002) | `alt` | `alert` | `critical` | Broker Alert (DLQ) | Event Routed to Dead-Letter Queue (DLQ) |
 | [`FLUX-ALT-0003`](#flux-alt-0003) | `alt` | `alert` | `warning` | Service Health Alert | Downstream Service Health Degraded or Unhealthy |
@@ -480,6 +489,204 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 **Verification:** Confirm GET /_flux/deployer/status shows status='Active'.
 
 **Related:** [`FLUX-DEP-0002`](https://fullspectra.io/x/err/FLUX-DEP-0002), [`FLUX-DEP-0004`](https://fullspectra.io/x/err/FLUX-DEP-0004)
+
+---
+
+<a id="flux-sec-0001"></a>
+
+### `FLUX-SEC-0001` — Unattested or Missing Gateway Identity Headers
+
+- **Domain:** `sec` | **Kind:** `error` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `HTTP 403` | **Stage:** HTTP Dispatch Security (V1)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0001
+
+**Nature:** An HTTP Fluxcell dispatch carried x-user-id, x-tenant-id, or x-user-roles without a valid X-Spectra-Attestation HMAC signature (when FLUX_REQUIRE_ATTESTATION=true) or without x-spectra-request-id.
+
+**Common Causes:**
+- A caller bypassed SpectraGQL and sent forged x-user-* headers directly to SpectraFlux.
+- SPECTRA_ATTESTATION_SECRET is mismatched or unset on SpectraGQL while FLUX_REQUIRE_ATTESTATION=true.
+
+**Remediation:**
+- Verify SpectraFlux has zero public ingress.
+- Confirm SPECTRA_ATTESTATION_SECRET matches between SpectraGQL and SpectraFlux and [upstreams.spectra_flux.access] attestation = true.
+
+**Verification:** Route a request through SpectraGQL and confirm HTTP 200 without FLUX-SEC-0001 alerts.
+
+**Related:** [`FLUX-CFG-0001`](https://fullspectra.io/x/err/FLUX-CFG-0001)
+
+---
+
+<a id="flux-sec-0002"></a>
+
+### `FLUX-SEC-0002` — Untrusted Proxy IP Header Spoof Attempt Ignored
+
+- **Domain:** `sec` | **Kind:** `alert` | **Severity:** `warning` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** AuthN Security Detection (V3)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0002
+
+**Nature:** An authn request carried CF-Connecting-IP, X-Real-IP, or X-Forwarded-For while FLUX_TRUST_PROXY_HEADERS=false; SpectraFlux ignored the untrusted header and fell back to x-spectra-peer-ip.
+
+**Common Causes:**
+- An attacker attempted to rotate spoofed X-Forwarded-For headers to bypass authn IP rate limits.
+
+**Remediation:**
+- Inspect proxy_header_spoof_attempts in GET /admin/api/v1/security/detections.
+- If deployed behind a trusted edge proxy that overwrites X-Forwarded-For, set FLUX_TRUST_PROXY_HEADERS=true.
+
+**Verification:** Confirm authn rate limits hold under rotating X-Forwarded-For headers.
+
+**Related:** [`FLUX-SEC-0003`](https://fullspectra.io/x/err/FLUX-SEC-0003), [`FLUX-SEC-0004`](https://fullspectra.io/x/err/FLUX-SEC-0004)
+
+---
+
+<a id="flux-sec-0003"></a>
+
+### `FLUX-SEC-0003` — AuthN Rate Limit Triggered
+
+- **Domain:** `sec` | **Kind:** `alert` | **Severity:** `warning` | **Retryable:** `true` | **HTTP Status:** `HTTP 429` | **Stage:** AuthN Security Detection (V3)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0003
+
+**Nature:** A client exceeded the configured IP or email rate limit on an /authn endpoint (login, register, password reset, or magic-link).
+
+**Common Causes:**
+- Brute-force login or OTP/email-bombing attempt against /authn.
+- A shared NAT gateway exceeded default per-IP rate limits.
+
+**Remediation:**
+- Inspect recent alerts in GET /admin/api/v1/security/detections to identify targeted scopes and app_ids.
+
+**Verification:** Confirm authn_rate_limit_hits returns to baseline after blocking abusive sources.
+
+**Related:** [`FLUX-SEC-0002`](https://fullspectra.io/x/err/FLUX-SEC-0002), [`FLUX-SEC-0004`](https://fullspectra.io/x/err/FLUX-SEC-0004)
+
+---
+
+<a id="flux-sec-0004"></a>
+
+### `FLUX-SEC-0004` — AuthN Account Lockout Triggered
+
+- **Domain:** `sec` | **Kind:** `alert` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 423` | **Stage:** AuthN Security Detection (V3)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0004
+
+**Nature:** A user account in auth_users exceeded max_failed_logins and was temporarily locked.
+
+**Common Causes:**
+- Repeated invalid password attempts against an account.
+
+**Remediation:**
+- Verify FLUX_TRUST_PROXY_HEADERS is properly configured so IP rate limits throttle attackers before lockout.
+
+**Verification:** Confirm lockout counts stabilize and legitimate users can authenticate after lockout_duration_secs.
+
+**Related:** [`FLUX-SEC-0002`](https://fullspectra.io/x/err/FLUX-SEC-0002), [`FLUX-SEC-0003`](https://fullspectra.io/x/err/FLUX-SEC-0003)
+
+---
+
+<a id="flux-sec-0005"></a>
+
+### `FLUX-SEC-0005` — Compromised Refresh Token Reuse Detected
+
+- **Domain:** `sec` | **Kind:** `alert` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `HTTP 401` | **Stage:** AuthN Security Detection (V8)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0005
+
+**Nature:** A previously rotated refresh token was replayed at POST /authn/refresh. SpectraFlux immediately revoked the entire session family.
+
+**Common Causes:**
+- An attacker stole a refresh token and raced the legitimate client on POST /authn/refresh.
+- A buggy client retried an already-rotated refresh token.
+
+**Remediation:**
+- Verify [auth] delivery_mode = 'cookie' with cookie_same_site = 'Strict' to keep refresh tokens out of localStorage.
+- Audit client frontend code for XSS or concurrent un-serialized refresh calls.
+
+**Verification:** Confirm the revoked session family returns 401 and the user establishes a clean new session.
+
+**Related:** [`FLUX-SEC-0006`](https://fullspectra.io/x/err/FLUX-SEC-0006)
+
+---
+
+<a id="flux-sec-0006"></a>
+
+### `FLUX-SEC-0006` — Cross-Site Cookie Auth CSRF Rejected
+
+- **Domain:** `sec` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 403` | **Stage:** AuthN Security Detection (V8)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0006
+
+**Nature:** SpectraFlux rejected a cookie-authenticated POST /authn/refresh request carrying Sec-Fetch-Site: cross-site.
+
+**Common Causes:**
+- A cross-site page attempted a CSRF refresh attack against /authn/refresh.
+
+**Remediation:**
+- Keep cookie_same_site = 'Strict' and verify CORS/origin policies on SpectraGQL.
+
+**Verification:** Confirm cross-site refresh attempts return HTTP 403 CSRF_ORIGIN_DENIED.
+
+**Related:** [`FLUX-SEC-0005`](https://fullspectra.io/x/err/FLUX-SEC-0005)
+
+---
+
+<a id="flux-sec-0007"></a>
+
+### `FLUX-SEC-0007` — Forged JWT Suspected (Unknown Session ID)
+
+- **Domain:** `sec` | **Kind:** `alert` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** AuthN Security Detection (V9)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0007
+
+**Nature:** A JWT with a valid cryptographic signature referenced a session ID (sid) that does not exist in internal-storage, indicating a possible signing-key or HS256 secret compromise.
+
+**Common Causes:**
+- An attacker compromised the HS256 secret or asymmetric private key and forged a JWT with a fabricated sid.
+- internal-storage was wiped/restarted while previously minted access JWTs were still within their TTL.
+
+**Remediation:**
+- Rotate compromised signing keys immediately and trigger POST /admin/api/v1/security/jwks/refresh on SpectraGQL.
+- Prefer asymmetric RS256/EdDSA over shared HS256 secrets.
+
+**Verification:** Confirm no further FLUX-SEC-0007 alerts occur after key rotation.
+
+**Related:** [`FLUX-SEC-0005`](https://fullspectra.io/x/err/FLUX-SEC-0005)
+
+---
+
+<a id="flux-sec-0008"></a>
+
+### `FLUX-SEC-0008` — Unauthorized Control-Plane Admin or Deployer Request
+
+- **Domain:** `sec` | **Kind:** `alert` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 401` | **Stage:** Control-Plane Security Detection (V10)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0008
+
+**Nature:** SpectraFlux rejected an Admin API or Deployer request due to a missing or invalid FLUX_ADMIN_TOKEN.
+
+**Common Causes:**
+- SpectraConsole or CI/CD sent a missing or rotated FLUX_ADMIN_TOKEN.
+- An unauthorized caller probed /admin/api/v1/* or /_flux/deployer/*.
+
+**Remediation:**
+- Align FLUX_ADMIN_TOKEN across SpectraFlux and SpectraConsole.
+
+**Verification:** Confirm admin_auth_failures stops incrementing in GET /admin/api/v1/security/detections.
+
+**Related:** [`FLUX-CFG-0001`](https://fullspectra.io/x/err/FLUX-CFG-0001), [`FLUX-CFG-0002`](https://fullspectra.io/x/err/FLUX-CFG-0002)
+
+---
+
+<a id="flux-sec-0009"></a>
+
+### `FLUX-SEC-0009` — Quarantined Embedded Admin UI Hit
+
+- **Domain:** `sec` | **Kind:** `alert` | **Severity:** `info` | **Retryable:** `false` | **HTTP Status:** `HTTP 404` | **Stage:** Control-Plane Security Detection (V10)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0009
+
+**Nature:** A request hit /admin or /dashboard while admin.enable_ui = false and was rejected with HTTP 404 UI_DISABLED.
+
+**Common Causes:**
+- An operator or scanner navigated directly to the quarantined embedded UI.
+
+**Remediation:**
+- Direct operators to SpectraConsole instead of individual appliance admin ports.
+
+**Verification:** Confirm admin_quarantine_hits remains low and admin port is not publicly exposed.
+
+**Related:** [`FLUX-SEC-0008`](https://fullspectra.io/x/err/FLUX-SEC-0008)
 
 ---
 

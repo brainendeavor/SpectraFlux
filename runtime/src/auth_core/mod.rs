@@ -8,6 +8,7 @@
 //! - Durable identity, roles, and signing keys live strictly in PostgreSQL.
 //! - Zero app-specific hardcoding; all policies resolve from `[auth]` / `[auth.apps.<app_id>]`.
 
+pub mod detections;
 pub mod jwt;
 pub mod otp;
 pub mod passkeys;

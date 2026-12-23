@@ -235,7 +235,7 @@ impl<'a> AuthHost for RuntimeAuthHost<'a> {
 
     async fn verify_jwt(&self, app_id: &str, token: &str) -> Result<CellClaims, AuthHostError> {
         let policy = self.auth_cfg.resolve_for_app(if app_id.is_empty() { None } else { Some(app_id) });
-        self.key_manager
+        let claims = self.key_manager
             .verify_jwt(
                 app_id,
                 token,
@@ -245,7 +245,21 @@ impl<'a> AuthHost for RuntimeAuthHost<'a> {
             )
             .await
             .map(to_cell_claims)
-            .map_err(|e| AuthHostError::new(401, "INVALID_TOKEN", e.to_string()))
+            .map_err(|e| AuthHostError::new(401, "INVALID_TOKEN", e.to_string()))?;
+
+        if !claims.sid.is_empty() {
+            if let Ok(storage) = self.storage() {
+                let sess_key = format!("authn:session:{}", claims.sid);
+                if let Ok(None) = storage.get(&sess_key).await {
+                    crate::auth_core::detections::FluxSecurityDetections::global()
+                        .record_forged_jwt_suspected(
+                            app_id,
+                            "valid JWT references unknown or expired session id (sid)",
+                        );
+                }
+            }
+        }
+        Ok(claims)
     }
 
     async fn get_jwks(&self, app_id: &str) -> serde_json::Value {
@@ -267,14 +281,18 @@ impl<'a> AuthHost for RuntimeAuthHost<'a> {
                 log::error!("[authn] check_rate_limit failed (scope='{}', app='{}'): {}", scope, app_id, e);
                 AuthHostError::internal(e.to_string())
             })?;
-        if !res.allowed && self.debug_cfg().auth_enabled() {
-            log::info!(
-                "[DEBUG:auth] Rate limit BLOCKED: scope='{}' app='{}' subject='{}' retry_after={}s",
-                scope,
-                app_id,
-                subject,
-                res.retry_after_secs
-            );
+        if !res.allowed {
+            crate::auth_core::detections::FluxSecurityDetections::global()
+                .record_rate_limit_hit(scope, app_id);
+            if self.debug_cfg().auth_enabled() {
+                log::info!(
+                    "[DEBUG:auth] Rate limit BLOCKED: scope='{}' app='{}' subject='{}' retry_after={}s",
+                    scope,
+                    app_id,
+                    subject,
+                    res.retry_after_secs
+                );
+            }
         }
         Ok(RateLimitDecision { allowed: res.allowed, retry_after_secs: res.retry_after_secs })
     }
@@ -328,20 +346,29 @@ impl<'a> AuthHost for RuntimeAuthHost<'a> {
             HostRefreshOutcome::Rotated { session_id, user_id, new_refresh_token, .. } => {
                 Ok(RefreshOutcome::Rotated { session_id, user_id, new_refresh_token })
             }
-            HostRefreshOutcome::ReusedCompromised { .. } => Ok(RefreshOutcome::ReusedCompromised),
+            HostRefreshOutcome::ReusedCompromised { .. } => {
+                crate::auth_core::detections::FluxSecurityDetections::global()
+                    .record_refresh_reuse_compromised(app_id);
+                Ok(RefreshOutcome::ReusedCompromised)
+            }
             HostRefreshOutcome::Invalid => Ok(RefreshOutcome::Invalid),
         }
     }
 
     async fn revoke_refresh(&self, app_id: &str, token: &str) -> Result<(), AuthHostError> {
         let _ = session::revoke_by_refresh_token(self.storage()?, app_id, token).await;
+        crate::auth_core::detections::FluxSecurityDetections::global().record_session_revoked();
         Ok(())
     }
 
     async fn revoke_all_sessions(&self, app_id: &str, user_id: &str) -> Result<usize, AuthHostError> {
-        session::revoke_all_user_sessions(self.storage()?, app_id, user_id)
+        let count = session::revoke_all_user_sessions(self.storage()?, app_id, user_id)
             .await
-            .map_err(|e| AuthHostError::internal(e.to_string()))
+            .map_err(|e| AuthHostError::internal(e.to_string()))?;
+        if count > 0 {
+            crate::auth_core::detections::FluxSecurityDetections::global().record_session_revoked();
+        }
+        Ok(count)
     }
 
     async fn find_user_by_email(&self, app_id: &str, email: &str) -> Result<Option<AuthUserRecord>, AuthHostError> {

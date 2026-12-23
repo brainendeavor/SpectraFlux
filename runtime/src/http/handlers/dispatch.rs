@@ -31,6 +31,54 @@ where
         .filter_map(|(k, v)| v.to_str().ok().map(|val| (k.as_str().to_string(), val.to_string())))
         .collect();
 
+    // V1 Mitigation & Detection: verify gateway edge attestation or flag unattested x-user-* headers
+    let find_hdr = |name: &str| -> String {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let has_identity_hdr = !find_hdr("x-user-id").is_empty()
+        || !find_hdr("x-tenant-id").is_empty()
+        || !find_hdr("x-user-roles").is_empty();
+    let require_attestation = std::env::var("FLUX_REQUIRE_ATTESTATION")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if has_identity_hdr {
+        if require_attestation {
+            if let Ok(secret) = std::env::var("SPECTRA_ATTESTATION_SECRET") {
+                if !secret.trim().is_empty() {
+                    let att_hdr = find_hdr("x-spectra-attestation");
+                    if let Err(reason) = crate::auth_core::detections::verify_edge_attestation(
+                        secret.as_bytes(),
+                        &att_hdr,
+                        &find_hdr("x-spectra-request-id"),
+                        &find_hdr("x-user-id"),
+                        &find_hdr("x-tenant-id"),
+                        &find_hdr("x-user-roles"),
+                        &find_hdr("x-spectra-app"),
+                        60,
+                    ) {
+                        crate::auth_core::detections::FluxSecurityDetections::global()
+                            .record_unattested_gateway_headers(path, &reason);
+                        let env = crate::error_codes::FLUX_SEC_0001
+                            .envelope(format!("Invalid or missing X-Spectra-Attestation: {}", reason))
+                            .with_context(serde_json::json!({ "path": path, "reason": reason }));
+                        return super::diagnostic_response(env);
+                    }
+                }
+            }
+        } else if find_hdr("x-spectra-request-id").is_empty() {
+            crate::auth_core::detections::FluxSecurityDetections::global()
+                .record_unattested_gateway_headers(
+                    path,
+                    "x-user-* headers arrived without x-spectra-request-id (possible gateway bypass)",
+                );
+        }
+    }
+
     let body_bytes = match super::collect_limited_body(req.into_body(), super::MAX_DISPATCH_BODY_BYTES).await {
         Ok(b) => b.to_vec(),
         Err(err_resp) => return err_resp,
