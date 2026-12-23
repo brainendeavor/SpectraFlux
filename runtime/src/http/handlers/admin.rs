@@ -179,6 +179,225 @@ pub fn redact_toml_secrets(raw: &str) -> String {
         .join("\n")
 }
 
+/// Parse the `[section.name]` header from a TOML line, ignoring trailing `#` comments.
+fn parse_toml_section_header(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('[') || trimmed.starts_with("[[") {
+        return None;
+    }
+    let without_comment = trimmed.split('#').next().unwrap_or(trimmed).trim();
+    if without_comment.starts_with('[') && without_comment.ends_with(']') {
+        let inner = without_comment[1..without_comment.len() - 1].trim();
+        if !inner.is_empty() {
+            return Some(inner.to_string());
+        }
+    }
+    None
+}
+
+/// Restore any unchanged `"[REDACTED]"` or `***[REDACTED]` placeholders from `previous_raw`
+/// before parsing and persisting an edited TOML document, preventing UI round-trips from
+/// overwriting real secrets on disk with literal `[REDACTED]` strings.
+pub fn restore_redacted_toml_secrets(incoming: &str, previous_raw: &str) -> Result<String, String> {
+    use std::collections::HashMap;
+
+    let mut orig_lines: HashMap<(String, String), String> = HashMap::new();
+    let mut section = String::new();
+    for line in previous_raw.lines() {
+        if let Some(hdr) = parse_toml_section_header(line) {
+            section = hdr.to_ascii_lowercase();
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((lhs, _)) = line.split_once('=') {
+            let key = lhs.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                orig_lines.insert((section.clone(), key), line.to_string());
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut cur_section = String::new();
+    for line in incoming.lines() {
+        if let Some(hdr) = parse_toml_section_header(line) {
+            cur_section = hdr.to_ascii_lowercase();
+            out.push(line.to_string());
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if let Some((lhs, rhs)) = line.split_once('=') {
+                if rhs.contains("[REDACTED]") {
+                    let key = lhs.trim().to_ascii_lowercase();
+                    if let Some(original) = orig_lines.get(&(cur_section.clone(), key.clone())) {
+                        out.push(original.clone());
+                        continue;
+                    }
+                    let qualified = if cur_section.is_empty() {
+                        key
+                    } else {
+                        format!("{}.{}", cur_section, key)
+                    };
+                    return Err(format!(
+                        "Refusing to persist placeholder '[REDACTED]' for '{}' (no prior secret value exists)",
+                        qualified
+                    ));
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+
+    let mut result = out.join("\n");
+    if incoming.ends_with('\n') {
+        result.push('\n');
+    }
+    Ok(result)
+}
+
+/// Write configuration to disk via temp-file + atomic rename when possible, falling back to
+/// direct write when rename is unsupported (e.g. single-file Docker bind mounts).
+fn write_config_atomically(path: &str, content: &str) -> std::io::Result<()> {
+    let target = std::path::Path::new(path);
+    if let Some(parent) = target.parent() {
+        let dir = if parent.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            parent
+        };
+        let file_name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("spectra-flux.toml");
+        let tmp_path = dir.join(format!(".{}.tmp.{}", file_name, std::process::id()));
+        if std::fs::write(&tmp_path, content).is_ok() {
+            if std::fs::rename(&tmp_path, target).is_ok() {
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+    }
+    std::fs::write(target, content)
+}
+
+fn toml_quote(val: &str) -> String {
+    serde_json::to_string(val).unwrap_or_else(|_| format!("\"{}\"", val.replace('"', "\\\"")))
+}
+
+fn render_service_toml_block(service_name: &str, cfg: &crate::config::ServiceConfig) -> String {
+    let svc_type = match cfg.service_type {
+        crate::config::ServiceType::Gql => "gql",
+        crate::config::ServiceType::Rest => "rest",
+    };
+    let mut lines = vec![
+        format!("[services.{}]", service_name),
+        format!("url = {}", toml_quote(&cfg.url)),
+        format!("service_type = {}", toml_quote(svc_type)),
+    ];
+    if cfg.timeout_ms != 10_000 {
+        lines.push(format!("timeout_ms = {}", cfg.timeout_ms));
+    }
+    if let Some(ref p) = cfg.health_check_path {
+        if !p.trim().is_empty() {
+            lines.push(format!("health_check_path = {}", toml_quote(p.trim())));
+        }
+    }
+    if let Some(ref q) = cfg.health_check_query {
+        if !q.trim().is_empty() {
+            lines.push(format!("health_check_query = {}", toml_quote(q.trim())));
+        }
+    }
+    if let Some(ref env_name) = cfg.auth_token_env {
+        if !env_name.trim().is_empty() {
+            lines.push(format!("auth_token_env = {}", toml_quote(env_name.trim())));
+        }
+    }
+    if cfg.allow_self_signed_certs {
+        lines.push("allow_self_signed_certs = true".to_string());
+    }
+    if !cfg.headers.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("[services.{}.headers]", service_name));
+        let mut keys: Vec<&String> = cfg.headers.keys().collect();
+        keys.sort();
+        for k in keys {
+            if let Some(v) = cfg.headers.get(k) {
+                lines.push(format!("{} = {}", toml_quote(k), toml_quote(v)));
+            }
+        }
+    }
+    if let Some(ref cb) = cfg.circuit_breaker {
+        lines.push(String::new());
+        lines.push(format!("[services.{}.circuit_breaker]", service_name));
+        lines.push(format!(
+            "consecutive_failure_threshold = {}",
+            cb.consecutive_failure_threshold
+        ));
+        lines.push(format!("cooloff_duration_ms = {}", cb.cooloff_duration_ms));
+    }
+    lines.join("\n")
+}
+
+/// Surgically replaces or appends `[services.<service_name>]` (and its subtables) in raw TOML,
+/// preserving all unrelated sections, comments, and unredacted secrets.
+pub fn upsert_service_in_toml(
+    raw_toml: &str,
+    service_name: &str,
+    cfg: &crate::config::ServiceConfig,
+) -> String {
+    let target_header = format!("services.{}", service_name);
+    let target_sub_prefix = format!("services.{}.", service_name);
+    let rendered = render_service_toml_block(service_name, cfg);
+
+    let mut out: Vec<String> = Vec::new();
+    let mut skipping = false;
+    let mut replaced = false;
+
+    for line in raw_toml.lines() {
+        if let Some(hdr) = parse_toml_section_header(line) {
+            let is_target = hdr == target_header || hdr.starts_with(&target_sub_prefix);
+            if is_target {
+                if !replaced {
+                    out.push(rendered.clone());
+                    replaced = true;
+                }
+                skipping = true;
+                continue;
+            } else {
+                if skipping {
+                    if !out.last().map(|l| l.is_empty()).unwrap_or(true) {
+                        out.push(String::new());
+                    }
+                    skipping = false;
+                }
+            }
+        }
+        if !skipping {
+            out.push(line.to_string());
+        }
+    }
+
+    if !replaced {
+        while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+            out.pop();
+        }
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.push(rendered);
+    }
+
+    let mut result = out.join("\n");
+    if !result.ends_with('\n') {
+        result.push('\n');
+    }
+    result
+}
+
 pub fn handle_config(config_summary: Option<&serde_json::Value>) -> Response<Full<bytes::Bytes>> {
     handle_config_get(None, None, None, config_summary)
 }
@@ -347,7 +566,21 @@ where
         (String::from_utf8_lossy(&body_bytes).to_string(), true)
     };
 
-    let parsed_cfg = match crate::config::FluxConfig::from_toml_str(&content) {
+    let current_state = ds.load();
+    let effective_content = match restore_redacted_toml_secrets(&content, current_state.raw_config.as_str()) {
+        Ok(c) => c,
+        Err(msg) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({
+                    "error": "RedactedSecretConflict",
+                    "message": msg
+                }).to_string(),
+            );
+        }
+    };
+
+    let parsed_cfg = match crate::config::FluxConfig::from_toml_str(&effective_content) {
         Ok(cfg) => cfg,
         Err(e) => {
             return json_response(
@@ -360,7 +593,6 @@ where
         }
     };
 
-    let current_state = ds.load();
     let target_path = if !current_state.config_path.is_empty() && current_state.config_path != "built-in default (in-memory)" {
         current_state.config_path.clone()
     } else {
@@ -368,7 +600,7 @@ where
     };
 
     // Persist to disk
-    if let Err(e) = std::fs::write(&target_path, &content) {
+    if let Err(e) = write_config_atomically(&target_path, &effective_content) {
         log::error!("Failed to persist configuration to disk at '{}': {}", target_path, e);
         return json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -385,10 +617,11 @@ where
         let new_version = current_state.version + 1;
         let new_state = crate::dynamic_state::DynamicChassisState::new(
             parsed_cfg,
-            content,
+            effective_content,
             target_path,
             new_version,
-        );
+        )
+        .with_broker_registry(current_state.broker_registry.clone());
         let v = new_state.version;
         let h = new_state.config_hash.clone();
         let u = new_state.updated_at_epoch_ms;
@@ -490,7 +723,8 @@ where
         content,
         target_path,
         new_version,
-    );
+    )
+    .with_broker_registry(current_state.broker_registry.clone());
     let v = new_state.version;
     let h = new_state.config_hash.clone();
     let u = new_state.updated_at_epoch_ms;
@@ -761,6 +995,226 @@ pub async fn handle_service_health_single(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct ServiceUpsertRequest {
+    url: String,
+    #[serde(default)]
+    service_type: crate::config::ServiceType,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    headers: Option<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    auth_token_env: Option<String>,
+    #[serde(default)]
+    circuit_breaker: Option<crate::config::ServiceCircuitBreakerConfig>,
+    #[serde(default)]
+    health_check_path: Option<String>,
+    #[serde(default)]
+    health_check_query: Option<String>,
+    #[serde(
+        default,
+        alias = "danger_accept_invalid_certs",
+        alias = "insecure_skip_verify"
+    )]
+    allow_self_signed_certs: Option<bool>,
+}
+
+/// `PUT /admin/api/v1/services/:name` — surgically upsert `[services.<name>]` in config,
+/// persist to disk, hot-reload `ServiceRegistry`, and immediately re-probe the service.
+pub async fn handle_service_upsert<B>(
+    req: Request<B>,
+    query_string: Option<&str>,
+    service_name: &str,
+    dynamic_state: Option<&Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
+    telemetry: &crate::telemetry::TelemetryClient,
+) -> Response<Full<bytes::Bytes>>
+where
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    if !is_admin_authorized(req.headers(), query_string) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({
+                "error": "Unauthorized",
+                "message": "Missing or invalid admin authorization token (set FLUX_ADMIN_TOKEN or provide valid Authorization: Bearer <token>)"
+            }).to_string(),
+        );
+    }
+
+    if service_name.is_empty()
+        || !service_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({
+                "error": "InvalidServiceName",
+                "message": format!("Invalid service name '{}': use only ASCII letters, digits, '-' or '_'", service_name)
+            }).to_string(),
+        );
+    }
+
+    let ds = match dynamic_state {
+        Some(ds) => ds,
+        None => {
+            return json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({
+                    "error": "DynamicStateUnavailable",
+                    "message": "Chassis dynamic state is not active on this node"
+                }).to_string(),
+            );
+        }
+    };
+
+    let body_bytes = match super::collect_limited_body(req.into_body(), super::MAX_ADMIN_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(err_resp) => return err_resp,
+    };
+
+    let payload: ServiceUpsertRequest = match serde_json::from_slice(&body_bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({
+                    "error": "InvalidPayload",
+                    "message": format!("Invalid JSON service configuration: {}", e)
+                }).to_string(),
+            );
+        }
+    };
+
+    let trimmed_url = payload.url.trim().to_string();
+    if trimmed_url.is_empty()
+        || !(trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://"))
+    {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({
+                "error": "InvalidServiceUrl",
+                "message": "Service URL must be a non-empty http:// or https:// URL"
+            }).to_string(),
+        );
+    }
+
+    let current_state = ds.load();
+    let existing = current_state.config.services.get(service_name);
+
+    let clean_opt = |opt: Option<String>| -> Option<String> {
+        opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+
+    let next_cfg = crate::config::ServiceConfig {
+        url: trimmed_url,
+        service_type: payload.service_type,
+        timeout_ms: payload
+            .timeout_ms
+            .filter(|&v| v >= 10)
+            .unwrap_or_else(|| existing.map(|e| e.timeout_ms).unwrap_or(10_000)),
+        headers: payload
+            .headers
+            .unwrap_or_else(|| existing.map(|e| e.headers.clone()).unwrap_or_default()),
+        auth_token_env: clean_opt(payload.auth_token_env),
+        circuit_breaker: payload
+            .circuit_breaker
+            .or_else(|| existing.and_then(|e| e.circuit_breaker.clone())),
+        health_check_path: clean_opt(payload.health_check_path),
+        health_check_query: clean_opt(payload.health_check_query),
+        allow_self_signed_certs: payload
+            .allow_self_signed_certs
+            .unwrap_or_else(|| existing.map(|e| e.allow_self_signed_certs).unwrap_or(false)),
+    };
+
+    let updated_toml = upsert_service_in_toml(
+        current_state.raw_config.as_str(),
+        service_name,
+        &next_cfg,
+    );
+
+    let parsed_cfg = match crate::config::FluxConfig::from_toml_str(&updated_toml) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({
+                    "error": "InvalidConfiguration",
+                    "message": format!("Resulting configuration is invalid: {}", e)
+                }).to_string(),
+            );
+        }
+    };
+
+    let target_path = if !current_state.config_path.is_empty()
+        && current_state.config_path != "built-in default (in-memory)"
+    {
+        current_state.config_path.clone()
+    } else {
+        "spectra-flux.toml".to_string()
+    };
+
+    if let Err(e) = write_config_atomically(&target_path, &updated_toml) {
+        log::error!(
+            "Failed to persist updated service '{}' to '{}': {}",
+            service_name,
+            target_path,
+            e
+        );
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({
+                "error": "StorageError",
+                "message": format!("Failed to persist configuration to disk ({}): {}", target_path, e)
+            }).to_string(),
+        );
+    }
+
+    let new_version = current_state.version + 1;
+    let new_state = Arc::new(
+        crate::dynamic_state::DynamicChassisState::new(
+            parsed_cfg,
+            updated_toml,
+            target_path,
+            new_version,
+        )
+        .with_broker_registry(current_state.broker_registry.clone()),
+    );
+    let version = new_state.version;
+    let hash = new_state.config_hash.clone();
+    let updated_at = new_state.updated_at_epoch_ms;
+    let new_registry = new_state.service_registry.clone();
+    ds.store(new_state);
+
+    telemetry.record_log(
+        "INFO",
+        &format!(
+            "Admin: Updated service '{}' and hot-reloaded configuration to revision #{}",
+            service_name, version
+        ),
+        None,
+    );
+
+    let health = new_registry.check_service_health(service_name).await;
+
+    json_response(
+        StatusCode::OK,
+        serde_json::json!({
+            "success": true,
+            "service": service_name,
+            "version": version,
+            "hash": hash,
+            "updated_at_epoch_ms": updated_at,
+            "reloaded": true,
+            "health": health,
+            "message": format!("Service '{}' saved and hot-reloaded successfully", service_name),
+        }).to_string(),
+    )
+}
+
 /// `GET /_flux/admin/authn/apps/:app/users/:user_id/roles`
 pub async fn handle_authn_user_roles_get(
     app_id: &str,
@@ -986,4 +1440,97 @@ pub fn handle_diagnostics(
         "recentLogs": recent_logs,
     });
     json_response(StatusCode::OK, body.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_restore_redacted_toml_secrets_preserves_original_values() {
+        let original = r#"
+port = 3001
+
+[database]
+url = "postgresql://admin:super_secret_pw@db.internal:5432/app"
+
+[mailer]
+provider = "resend"
+api_key = "re_live_123456"
+from_email = "noreply@example.com"
+"#;
+        let redacted = redact_toml_secrets(original);
+        assert!(redacted.contains("[REDACTED]"));
+        assert!(!redacted.contains("super_secret_pw"));
+        assert!(!redacted.contains("re_live_123456"));
+
+        let edited = redacted.replace("port = 3001", "port = 3002");
+        let restored = restore_redacted_toml_secrets(&edited, original)
+            .expect("should restore redacted secrets");
+        assert!(restored.contains("port = 3002"));
+        assert!(restored.contains("super_secret_pw"));
+        assert!(restored.contains("re_live_123456"));
+        assert!(!restored.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_restore_redacted_toml_secrets_rejects_unknown_placeholder() {
+        let original = "port = 3001\n";
+        let incoming = "port = 3001\n[mailer]\napi_key = \"[REDACTED]\"\n";
+        assert!(restore_redacted_toml_secrets(incoming, original).is_err());
+    }
+
+    #[test]
+    fn test_upsert_service_in_toml_replaces_existing_and_preserves_comments() {
+        let initial = r#"# Top comment
+port = 3001
+
+[services.spectragql]
+url = "http://127.0.0.1:8000/graphql"
+service_type = "rest"
+health_check_path = "/healthz"
+
+[mailer]
+provider = "console"
+"#;
+        let cfg = crate::config::ServiceConfig {
+            url: "http://127.0.0.1:8000/graphql".to_string(),
+            service_type: crate::config::ServiceType::Gql,
+            timeout_ms: 5000,
+            headers: std::collections::HashMap::new(),
+            auth_token_env: None,
+            circuit_breaker: None,
+            health_check_path: None,
+            health_check_query: Some("{ __typename }".to_string()),
+            allow_self_signed_certs: true,
+        };
+        let updated = upsert_service_in_toml(initial, "spectragql", &cfg);
+        assert!(updated.contains("# Top comment"));
+        assert!(updated.contains("[mailer]"));
+        assert!(updated.contains("service_type = \"gql\""));
+        assert!(updated.contains("allow_self_signed_certs = true"));
+        assert!(!updated.contains("health_check_path"));
+
+        let parsed = crate::config::FluxConfig::from_toml_str(&updated)
+            .expect("updated TOML should parse");
+        let svc = parsed.services.get("spectragql").expect("service present");
+        assert_eq!(svc.service_type, crate::config::ServiceType::Gql);
+        assert_eq!(svc.timeout_ms, 5000);
+        assert!(svc.allow_self_signed_certs);
+    }
+
+    #[test]
+    fn test_upsert_service_in_toml_appends_new_service() {
+        let initial = "port = 3001\n";
+        let cfg = crate::config::ServiceConfig {
+            url: "https://api.example.com".to_string(),
+            service_type: crate::config::ServiceType::Rest,
+            ..Default::default()
+        };
+        let updated = upsert_service_in_toml(initial, "billing", &cfg);
+        assert!(updated.contains("[services.billing]"));
+        let parsed = crate::config::FluxConfig::from_toml_str(&updated)
+            .expect("appended TOML should parse");
+        assert!(parsed.services.contains_key("billing"));
+    }
 }

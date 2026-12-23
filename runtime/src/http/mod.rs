@@ -637,7 +637,7 @@ where
     if (path == "/admin/api/v1/config/validate" || path == "/admin/api/config/validate") && method == "POST" {
         return Ok(handlers::admin::handle_config_validate(req).await);
     }
-    if (path == "/admin/api/v1/config" || path == "/admin/api/config") && method == "POST" {
+    if (path == "/admin/api/v1/config" || path == "/admin/api/config") && (method == "POST" || method == "PUT") {
         return Ok(handlers::admin::handle_config_update(
             req,
             query_string.as_deref(),
@@ -811,6 +811,25 @@ where
             .as_ref()
             .map(|ds| ds.load().service_registry.clone());
         return Ok(handlers::admin::handle_service_health_single(registry.as_deref(), svc_name).await);
+    }
+    if (path.starts_with("/_flux/services/") || path.starts_with("/admin/api/v1/services/"))
+        && (method == "PUT" || method == "POST")
+    {
+        let prefix = if path.starts_with("/_flux/services/") {
+            "/_flux/services/"
+        } else {
+            "/admin/api/v1/services/"
+        };
+        let svc_name = path.strip_prefix(prefix).unwrap_or("").trim_matches('/');
+        if !svc_name.is_empty() && !svc_name.contains('/') && svc_name != "health" {
+            return Ok(handlers::admin::handle_service_upsert(
+                req,
+                query_string.as_deref(),
+                svc_name,
+                dynamic_state.as_ref(),
+                &telemetry,
+            ).await);
+        }
     }
 
     // 2.2 AuthN Admin Role Management (`/_flux/admin/authn/apps/:app/users/:id/roles` & `/admin/api/v1/authn/apps/:app/users/:id/roles`)
