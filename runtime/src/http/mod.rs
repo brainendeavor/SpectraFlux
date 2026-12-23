@@ -595,6 +595,14 @@ where
     }
 
     // 2.1 Admin & Observability
+    if (path == "/admin/api/v1/diagnostics/catalog" || path == "/admin/api/diagnostics/catalog")
+        && method == "GET"
+    {
+        return Ok(handlers::json_response(
+            hyper::StatusCode::OK,
+            crate::error_codes::CATALOG_JSON.to_string(),
+        ));
+    }
     if path == "/admin/logs" || path == "/admin/api/v1/logs" {
         return Ok(handlers::admin::handle_logs(&telemetry));
     }

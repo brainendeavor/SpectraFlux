@@ -95,6 +95,11 @@ webpki-roots = { version = "0.26", optional = true }
 async-nats = { version = "0.40.0", optional = true }
 rskafka = { version = "0.6", optional = true }
 
+[build-dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
 [features]
 # Default build targets universal deployment with all primary streaming backends, postgres pooling, and embedded kevy
 default = ["all-brokers", "postgres", "kevy"]

@@ -1,0 +1,191 @@
+{
+  "schema": "spectra.diagnostic-catalog/v1",
+  "service": "spectraflux",
+  "service_label": "SpectraFlux",
+  "prefix": "FLUX",
+  "site_id": "spectraflux.dev",
+  "canonical_base_url": "https://spectraflux.dev",
+  "canonical_path": "/docs/errors",
+  "switchboard_base_url": "https://fullspectra.io/x/err",
+  "repo_doc_url": "https://github.com/brainendeavor/SpectraFlux/blob/main/docs/error-codes.md",
+  "entries": [
+    {
+      "code": "FLUX-CFG-0001",
+      "slug": "flux-cfg-0001",
+      "domain": "cfg",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": 401,
+      "stage": "HTTP 401 (Admin API)",
+      "title": "Admin API Token Required or Invalid",
+      "nature": "SpectraFlux rejected a request to /admin/api/v1/* with HTTP 401 Unauthorized. SpectraFlux's admin gate is fail-closed when FLUX_ADMIN_TOKEN is unset or mismatched.",
+      "default_hint": "Set FLUX_ADMIN_TOKEN on SpectraFlux and configure the matching FLUX_ADMIN_TOKEN in SpectraConsole (or pass Authorization: Bearer <token>).",
+      "causes": [
+        "FLUX_ADMIN_TOKEN is not set on SpectraFlux.",
+        "SpectraConsole is missing FLUX_ADMIN_TOKEN (SC-CFG-0001) or has a mismatched value (SC-CFG-0002)."
+      ],
+      "remediation": [
+        "Set FLUX_ADMIN_TOKEN on SpectraFlux and set the exact same FLUX_ADMIN_TOKEN on SpectraConsole, then restart both."
+      ],
+      "verification": "Open SpectraFlux -> Queue & Processing in SpectraConsole and verify overview metrics load.",
+      "related": [
+        "SC-CFG-0001",
+        "SC-CFG-0002",
+        "FLUX-CFG-0002"
+      ],
+      "deprecated_by": null,
+      "order": 10,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0001"
+    },
+    {
+      "code": "FLUX-CFG-0002",
+      "slug": "flux-cfg-0002",
+      "domain": "cfg",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": 401,
+      "stage": "HTTP 401 (Deployer)",
+      "title": "Deployer Token Required or Invalid",
+      "nature": "A request to /_flux/deployer/* was rejected with HTTP 401 Unauthorized.",
+      "default_hint": "Set FLUX_ADMIN_TOKEN on SpectraFlux and pass it via Authorization: Bearer <token> or X-Flux-Admin-Token.",
+      "causes": [
+        "Missing or mismatched FLUX_ADMIN_TOKEN on the deployment client or SpectraConsole."
+      ],
+      "remediation": [
+        "Supply Authorization: Bearer $FLUX_ADMIN_TOKEN (or X-Flux-Admin-Token) matching SpectraFlux's FLUX_ADMIN_TOKEN."
+      ],
+      "verification": "GET /_flux/deployer/status returns HTTP 200 with killswitch and fluxcell records.",
+      "related": [
+        "FLUX-CFG-0001",
+        "FLUX-CFG-0003"
+      ],
+      "deprecated_by": null,
+      "order": 20,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0002"
+    },
+    {
+      "code": "FLUX-CFG-0003",
+      "slug": "flux-cfg-0003",
+      "domain": "cfg",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": 503,
+      "stage": "HTTP 503 (Deployer)",
+      "title": "Deployer Not Enabled",
+      "nature": "A /_flux/deployer/* endpoint returned HTTP 503 DEPLOYER_NOT_ENABLED because dynamic Fluxcell deployment is disabled.",
+      "default_hint": "Enable the dynamic Fluxcell deployer in spectra-flux.toml or via environment variables before calling /_flux/deployer/*.",
+      "causes": [
+        "Runtime was started without [deployer] configuration enabled."
+      ],
+      "remediation": [
+        "Enable [deployer] in spectra-flux.toml (or FLUX__DEPLOYER__* env vars) if dynamic uploads are required."
+      ],
+      "verification": "SpectraFlux -> Fluxcells & Deploys shows Remote Deploy / Dev Upload status instead of 503.",
+      "related": [
+        "FLUX-CFG-0002"
+      ],
+      "deprecated_by": null,
+      "order": 30,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0003"
+    },
+    {
+      "code": "FLUX-CFG-0004",
+      "slug": "flux-cfg-0004",
+      "domain": "cfg",
+      "kind": "error",
+      "severity": "critical",
+      "retryable": false,
+      "http_status": 400,
+      "stage": "Startup / Reload",
+      "title": "Chassis Config File Unreadable or Invalid",
+      "nature": "spectra-flux.toml could not be read or failed TOML deserialization.",
+      "default_hint": "Verify spectra-flux.toml syntax and file permissions, or supply 12-factor FLUX__* environment variables.",
+      "causes": [
+        "Missing volume mount, bad path, or TOML syntax error."
+      ],
+      "remediation": [
+        "Validate via POST /admin/api/v1/config/validate or supply 12-factor FLUX__* environment variables."
+      ],
+      "verification": "Inspect SpectraFlux -> Configuration in SpectraConsole.",
+      "related": [],
+      "deprecated_by": null,
+      "order": 40,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0004"
+    },
+    {
+      "code": "FLUX-CFG-0005",
+      "slug": "flux-cfg-0005",
+      "domain": "cfg",
+      "kind": "error",
+      "severity": "error",
+      "retryable": true,
+      "http_status": null,
+      "stage": "Startup / Queue Consumer",
+      "title": "Broker Connection Configuration Error",
+      "nature": "SpectraFlux could not connect to the configured event broker (NATS, Kafka, or Redis).",
+      "default_hint": "Verify FLUX__BROKER__METHOD and FLUX__BROKER__ADDR point to a reachable NATS, Kafka, or Redis broker.",
+      "causes": [
+        "Invalid FLUX__BROKER__METHOD or unreachable FLUX__BROKER__ADDR."
+      ],
+      "remediation": [
+        "Verify FLUX__BROKER__METHOD and FLUX__BROKER__ADDR match your broker service on the private network."
+      ],
+      "verification": "Check SpectraFlux -> Live Logs for clean broker subscription startup.",
+      "related": [],
+      "deprecated_by": null,
+      "order": 50,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0005"
+    },
+    {
+      "code": "FLUX-CFG-0006",
+      "slug": "flux-cfg-0006",
+      "domain": "cfg",
+      "kind": "error",
+      "severity": "error",
+      "retryable": true,
+      "http_status": null,
+      "stage": "Startup / Migrations",
+      "title": "PostgreSQL Database Configuration Error",
+      "nature": "SpectraFlux could not connect to PostgreSQL or apply embedded compile-time migrations.",
+      "default_hint": "Verify FLUX__DATABASE__URL is a valid PostgreSQL connection string and the database is reachable.",
+      "causes": [
+        "Missing/malformed FLUX__DATABASE__URL, bad credentials, or unreachable SpectraPG/PostgreSQL host."
+      ],
+      "remediation": [
+        "Verify FLUX__DATABASE__URL (e.g. postgres://user:pass@spectrapg.railway.internal:6432/app)."
+      ],
+      "verification": "Confirm startup logs report embedded migrations up to date.",
+      "related": [],
+      "deprecated_by": null,
+      "order": 60,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0006"
+    },
+    {
+      "code": "FLUX-CFG-0007",
+      "slug": "flux-cfg-0007",
+      "domain": "cfg",
+      "kind": "error",
+      "severity": "critical",
+      "retryable": false,
+      "http_status": null,
+      "stage": "Startup (Storage)",
+      "title": "Storage Tier Configuration Error",
+      "nature": "internal-storage or fluxcell-storage failed to initialize or open its backing file.",
+      "default_hint": "Verify internal-storage and fluxcell-storage paths/URLs are writable (defaults: kevy://embedded and kevy:///data/fluxcell-storage.kevy).",
+      "causes": [
+        "Read-only or missing /data directory for kevy:///data/fluxcell-storage.kevy."
+      ],
+      "remediation": [
+        "Mount a writable persistent volume at /data or configure an explicit storage URI."
+      ],
+      "verification": "Verify SpectraFlux starts cleanly and saga checkpoints persist across restarts.",
+      "related": [],
+      "deprecated_by": null,
+      "order": 70,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0007"
+    }
+  ]
+}
