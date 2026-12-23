@@ -35,3 +35,9 @@ Storage inside `SpectraFlux` is strictly decoupled into two isolated tiers:
 
 * **PostgreSQL Relational Exclusivity:** SpectraFlux standardizes exclusively on PostgreSQL for persistent relational storage to eliminate dialect fragmentation and avoid container bloat.
 * **Embedded Compile-Time Migrations:** Database migrations are defined in standard `dbmate` plain SQL files under `db/migrations/` and embedded into the binary at compile time (`include_str!`). The runtime container must NEVER require external Go or Node `dbmate` CLI binaries. Versions are tracked in the standard `schema_migrations` table.
+
+---
+
+## 5. Release & Lockfile Hygiene Invariant
+
+* **Root Workspace Version & Synchronized `Cargo.lock`:** `spectra-flux`'s release version is defined in `[workspace.package]` in the root `Cargo.toml` (inherited by `runtime/Cargo.toml` via `version.workspace = true`). Whenever bumping `version`, always run `cargo metadata --format-version 1 > /dev/null` before committing and stage **both** `Cargo.toml` and `Cargo.lock` in the `chore(release)` commit so `--locked` Docker/CI builds never drift.
