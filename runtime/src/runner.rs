@@ -19,18 +19,18 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     log::info!("🚀 Initializing SpectraFlux Engine...");
 
-    // 1. Load Configuration:
-    // Precedence:
-    //   1. Explicit CLI argument (-c <path>, --config <path>, or positional path)
-    //   2. Environment variable: FLUX_CONFIG (sole supported configuration ENV VAR)
-    //   3. Default: spectra-flux.toml
+    // 1. Load Tiered Configuration (Last One Wins):
+    //   Tier 1: Built-in defaults
+    //   Tier 2: Environment variables (FLUX__*, FLUX_PORT, FLUX_HOST, DATABASE_URL)
+    //   Tier 3: Shared / Seed config (FLUX_CONFIG / --config, or FLUX_CONFIG_STORE Redis/Postgres)
+    //   Tier 4: Local mutable override (/data/spectra-flux.toml or FLUX_CONFIG_OVERRIDE)
     let config_path = config_override
         .or_else(|| std::env::var("FLUX_CONFIG").ok())
         .unwrap_or_else(|| "spectra-flux.toml".to_string());
 
-    let (config, resolved_config_path) = match FluxConfig::load_from_file_with_source(&config_path) {
+    let (seed_config, resolved_seed_path) = match FluxConfig::load_from_file_with_source(&config_path) {
         Ok(res) => {
-            log::info!("Loaded configuration from '{}'", res.1);
+            log::info!("Loaded seed configuration from '{}'", res.1);
             res
         }
         Err(e) => {
@@ -42,20 +42,107 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
         }
     };
 
-    let config_summary = Arc::new(config.to_sanitized_json(&resolved_config_path));
-
-    let raw_toml = if std::path::Path::new(&resolved_config_path).exists() {
-        std::fs::read_to_string(&resolved_config_path).unwrap_or_default()
+    let seed_file_raw = if std::path::Path::new(&resolved_seed_path).exists() {
+        std::fs::read_to_string(&resolved_seed_path).unwrap_or_default()
     } else {
         String::new()
     };
 
+    let stores = crate::config::resolve_config_stores(&resolved_seed_path);
+    log::info!(
+        "Config persistence store: backend={} descriptor='{}' (separate_override={})",
+        stores.local_store.backend_name(),
+        stores.local_store.descriptor(),
+        stores.local_override_is_separate
+    );
+
+    // Tier 3 shared store (if configured) takes precedence over seed file as the Tier 3 baseline
+    let shared_raw = if let Some(ref shared) = stores.shared_store {
+        match shared.load_config().await {
+            Ok(Some(c)) if !c.trim().is_empty() => {
+                log::info!("Loaded Tier 3 shared config from '{}'", shared.descriptor());
+                Some(c)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                log::warn!("Failed to load Tier 3 shared config from '{}': {}", shared.descriptor(), e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let tier3_raw = shared_raw.unwrap_or_else(|| seed_file_raw.clone());
+
+    // Tier 4 local mutable override (when separate from seed file)
+    let local_override_raw = if stores.local_override_is_separate {
+        match stores.local_store.load_config().await {
+            Ok(Some(c)) if !c.trim().is_empty() => {
+                log::info!(
+                    "Loaded Tier 4 local config override from '{}' (seed: '{}')",
+                    stores.local_store.descriptor(),
+                    resolved_seed_path
+                );
+                Some(c)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                log::warn!(
+                    "Failed to load Tier 4 local config override from '{}': {}",
+                    stores.local_store.descriptor(),
+                    e
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let using_override = local_override_raw.is_some();
+    let active_raw_toml = local_override_raw.unwrap_or_else(|| tier3_raw.clone());
+    let active_config_path = if using_override {
+        stores
+            .local_store
+            .file_path()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| stores.local_store.descriptor())
+    } else {
+        resolved_seed_path.clone()
+    };
+
+    let config = if !active_raw_toml.trim().is_empty() {
+        match FluxConfig::from_tiered_toml(Some(&active_raw_toml)) {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!(
+                    "Failed to parse active tiered config '{}': {}; falling back to seed config",
+                    active_config_path,
+                    e
+                );
+                seed_config
+            }
+        }
+    } else {
+        seed_config
+    };
+
+    let config_summary = Arc::new(config.to_sanitized_json(&active_config_path));
+
     let dynamic_state = Arc::new(arc_swap::ArcSwap::new(Arc::new(
         crate::dynamic_state::DynamicChassisState::new(
             config.clone(),
-            raw_toml,
-            resolved_config_path.clone(),
+            active_raw_toml,
+            active_config_path.clone(),
             1,
+        )
+        .with_config_stores(
+            resolved_seed_path.clone(),
+            Arc::new(tier3_raw),
+            using_override,
+            stores.local_store,
+            stores.shared_store,
         ),
     )));
 
@@ -93,7 +180,7 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                 .unwrap_or_else(|| "<unset>".to_string());
             log::info!(
                 "[DEBUG:startup] config_source='{}' listen='{}:{}' broker='{}:{}' stream='{}' consumer_group='{}'",
-                resolved_config_path,
+                active_config_path,
                 config.host,
                 config.port,
                 config.broker.method,

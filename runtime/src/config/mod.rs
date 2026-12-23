@@ -6,6 +6,7 @@ pub mod execution;
 pub mod mailer;
 pub mod services;
 pub mod storage;
+pub mod store;
 
 pub use admin::*;
 pub use auth::*;
@@ -14,6 +15,7 @@ pub use execution::*;
 pub use mailer::*;
 pub use services::*;
 pub use storage::*;
+pub use store::*;
 
 use anyhow::Result;
 use serde::Deserialize;
@@ -310,6 +312,75 @@ impl FluxConfig {
             .add_source(config::File::from_str(s, config::FileFormat::Toml))
             .build()?;
         let mut cfg: Self = settings.try_deserialize()?;
+        cfg.sync_storage_tiers();
+        for (k, v) in default_profiles() {
+            cfg.profiles.entry(k).or_insert(v);
+        }
+        for (k, v) in default_fluxcells() {
+            cfg.fluxcells.entry(k).or_insert(v);
+        }
+        Ok(cfg)
+    }
+
+    /// 4-tier "last one wins" configuration loader:
+    /// 1. Built-in defaults
+    /// 2. Environment variables (`FLUX__*`, `FLUX_PORT`, `FLUX_HOST`, `DATABASE_URL`)
+    /// 3. Shared / Seed TOML (`FLUX_CONFIG` or `FLUX_CONFIG_STORE`)
+    /// 4. Local Mutable Override TOML (`/data/spectra-flux.toml` or `FLUX_CONFIG_OVERRIDE`)
+    ///
+    /// Because `active_toml` (Tier 3 or Tier 4 complete snapshot) is added *after*
+    /// environment variables, live edits saved via SpectraConsole always take precedence
+    /// over deployment env vars.
+    pub fn from_tiered_toml(active_toml: Option<&str>) -> Result<Self> {
+        let mut builder = config::Config::builder()
+            .add_source(config::Environment::with_prefix("FLUX").separator("__"));
+
+        if let Some(toml_str) = active_toml {
+            if !toml_str.trim().is_empty() {
+                builder = builder.add_source(config::File::from_str(
+                    toml_str,
+                    config::FileFormat::Toml,
+                ));
+            }
+        }
+
+        let settings = builder.build()?;
+        let mut cfg: Self = settings.try_deserialize()?;
+
+        // Only apply legacy top-level env vars (FLUX_PORT / FLUX_HOST / DATABASE_URL) when
+        // the active TOML didn't already explicitly override them.
+        let toml_text = active_toml.unwrap_or("");
+        let has_explicit_key = |key: &str| {
+            toml_text.lines().any(|line| {
+                let t = line.trim_start();
+                !t.starts_with('#')
+                    && t.split_once('=')
+                        .map(|(lhs, _)| lhs.trim() == key)
+                        .unwrap_or(false)
+            })
+        };
+        if !has_explicit_key("port") {
+            if let Ok(port_str) = std::env::var("FLUX_PORT").or_else(|_| std::env::var("PORT")) {
+                if let Ok(p) = port_str.parse::<u16>() {
+                    cfg.port = p;
+                }
+            }
+        }
+        if !has_explicit_key("host") {
+            if let Ok(host) = std::env::var("FLUX_HOST") {
+                if !host.trim().is_empty() {
+                    cfg.host = host;
+                }
+            }
+        }
+        if cfg.database.url.is_none() {
+            if let Ok(db_url) = std::env::var("DATABASE_URL") {
+                if !db_url.trim().is_empty() {
+                    cfg.database.url = Some(db_url);
+                }
+            }
+        }
+
         cfg.sync_storage_tiers();
         for (k, v) in default_profiles() {
             cfg.profiles.entry(k).or_insert(v);

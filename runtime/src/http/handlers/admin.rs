@@ -259,31 +259,6 @@ pub fn restore_redacted_toml_secrets(incoming: &str, previous_raw: &str) -> Resu
     Ok(result)
 }
 
-/// Write configuration to disk via temp-file + atomic rename when possible, falling back to
-/// direct write when rename is unsupported (e.g. single-file Docker bind mounts).
-fn write_config_atomically(path: &str, content: &str) -> std::io::Result<()> {
-    let target = std::path::Path::new(path);
-    if let Some(parent) = target.parent() {
-        let dir = if parent.as_os_str().is_empty() {
-            std::path::Path::new(".")
-        } else {
-            parent
-        };
-        let file_name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("spectra-flux.toml");
-        let tmp_path = dir.join(format!(".{}.tmp.{}", file_name, std::process::id()));
-        if std::fs::write(&tmp_path, content).is_ok() {
-            if std::fs::rename(&tmp_path, target).is_ok() {
-                return Ok(());
-            }
-            let _ = std::fs::remove_file(&tmp_path);
-        }
-    }
-    std::fs::write(target, content)
-}
-
 fn toml_quote(val: &str) -> String {
     serde_json::to_string(val).unwrap_or_else(|_| format!("\"{}\"", val.replace('"', "\\\"")))
 }
@@ -398,6 +373,136 @@ pub fn upsert_service_in_toml(
     result
 }
 
+/// Normalize a TOML table header to a granular section key:
+/// - `services.<name>` and `services.<name>.*` map to `services.<name>`
+/// - Other tables map to their top-level section (e.g. `mailer.apps.foo` -> `mailer`)
+fn canonical_section_key(header: &str) -> String {
+    let parts: Vec<&str> = header.split('.').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 2 && parts[0] == "services" {
+        format!("services.{}", parts[1])
+    } else if let Some(first) = parts.first() {
+        (*first).to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn header_matches_section(header: &str, section: &str) -> bool {
+    header == section || header.starts_with(&format!("{}.", section))
+}
+
+/// Extract `[<section>]` and any subtables `[<section>.*]` from raw TOML.
+pub fn extract_toml_section(raw_toml: &str, section: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut capturing = false;
+
+    for line in raw_toml.lines() {
+        if let Some(hdr) = parse_toml_section_header(line) {
+            capturing = header_matches_section(&hdr, section);
+        }
+        if capturing {
+            out.push(line.to_string());
+        }
+    }
+
+    while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        out.pop();
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out.join("\n"))
+    }
+}
+
+/// Replace or remove `[<section>]` (and subtables `[<section>.*]`) in raw TOML.
+pub fn replace_or_remove_toml_section(
+    raw_toml: &str,
+    section: &str,
+    replacement: Option<&str>,
+) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut skipping = false;
+    let mut inserted = false;
+
+    for line in raw_toml.lines() {
+        if let Some(hdr) = parse_toml_section_header(line) {
+            if header_matches_section(&hdr, section) {
+                if !inserted {
+                    if let Some(rep) = replacement {
+                        out.push(rep.to_string());
+                    }
+                    inserted = true;
+                }
+                skipping = true;
+                continue;
+            } else if skipping {
+                if !out.last().map(|l| l.is_empty()).unwrap_or(true) {
+                    out.push(String::new());
+                }
+                skipping = false;
+            }
+        }
+        if !skipping {
+            out.push(line.to_string());
+        }
+    }
+
+    if !inserted {
+        if let Some(rep) = replacement {
+            while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+                out.pop();
+            }
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push(rep.to_string());
+        }
+    }
+
+    let mut result = out.join("\n");
+    if !result.ends_with('\n') && !result.is_empty() {
+        result.push('\n');
+    }
+    result
+}
+
+/// Computes which granular TOML sections (`services.<name>`, `mailer`, `debug`, `root`, etc.)
+/// differ between `active_toml` and `seed_toml`, ignoring comments and blank lines.
+pub fn compute_overridden_sections(active_toml: &str, seed_toml: &str) -> Vec<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let collect = |raw: &str| -> BTreeMap<String, Vec<String>> {
+        let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut cur_key = "root".to_string();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(hdr) = parse_toml_section_header(trimmed) {
+                cur_key = canonical_section_key(&hdr);
+                map.entry(cur_key.clone()).or_default().push(format!("[{}]", hdr));
+            } else {
+                map.entry(cur_key.clone()).or_default().push(trimmed.to_string());
+            }
+        }
+        map
+    };
+
+    let active_map = collect(active_toml);
+    let seed_map = collect(seed_toml);
+
+    let mut keys: BTreeSet<&String> = BTreeSet::new();
+    keys.extend(active_map.keys());
+    keys.extend(seed_map.keys());
+
+    keys.into_iter()
+        .filter(|k| active_map.get(*k) != seed_map.get(*k))
+        .cloned()
+        .collect()
+}
+
 pub fn handle_config(config_summary: Option<&serde_json::Value>) -> Response<Full<bytes::Bytes>> {
     handle_config_get(None, None, None, config_summary)
 }
@@ -420,14 +525,35 @@ pub fn handle_config_get(
         let state = ds.load();
         let mut sanitized = state.config.to_sanitized_json(&state.config_path);
         let redacted_raw = redact_toml_secrets(state.raw_config.as_str());
+        let overridden_sections = if state.using_override {
+            compute_overridden_sections(state.raw_config.as_str(), state.seed_raw_config.as_str())
+        } else {
+            Vec::new()
+        };
+        let tier = if state.using_override {
+            "local_override"
+        } else if state.shared_store.is_some() {
+            "shared"
+        } else if !state.seed_config_path.is_empty()
+            && state.seed_config_path != "built-in default (in-memory)"
+        {
+            "seed"
+        } else {
+            "default"
+        };
         if let Some(obj) = sanitized.as_object_mut() {
-            obj.insert("backend".to_string(), serde_json::json!("disk"));
-            obj.insert("descriptor".to_string(), serde_json::json!(format!("file://{}", state.config_path)));
+            obj.insert("backend".to_string(), serde_json::json!(state.local_store.backend_name()));
+            obj.insert("descriptor".to_string(), serde_json::json!(state.local_store.descriptor()));
+            obj.insert("persistent".to_string(), serde_json::json!(state.local_store.is_persistent()));
             obj.insert("version".to_string(), serde_json::json!(state.version));
             obj.insert("updated_at_epoch_ms".to_string(), serde_json::json!(state.updated_at_epoch_ms));
             obj.insert("hash".to_string(), serde_json::json!(state.config_hash));
             obj.insert("content".to_string(), serde_json::json!(redacted_raw));
             obj.insert("sourcePath".to_string(), serde_json::json!(state.config_path));
+            obj.insert("seedPath".to_string(), serde_json::json!(state.seed_config_path));
+            obj.insert("using_override".to_string(), serde_json::json!(state.using_override));
+            obj.insert("overridden_sections".to_string(), serde_json::json!(overridden_sections));
+            obj.insert("tier".to_string(), serde_json::json!(tier));
         }
         json_response(StatusCode::OK, sanitized.to_string())
     } else if let Some(cfg) = config_summary {
@@ -580,7 +706,7 @@ where
         }
     };
 
-    let parsed_cfg = match crate::config::FluxConfig::from_toml_str(&effective_content) {
+    let parsed_cfg = match crate::config::FluxConfig::from_tiered_toml(Some(&effective_content)) {
         Ok(cfg) => cfg,
         Err(e) => {
             return json_response(
@@ -593,48 +719,79 @@ where
         }
     };
 
-    let target_path = if !current_state.config_path.is_empty() && current_state.config_path != "built-in default (in-memory)" {
-        current_state.config_path.clone()
-    } else {
-        "spectra-flux.toml".to_string()
-    };
+    let target_descriptor = current_state.local_store.descriptor();
+    let target_path = current_state
+        .local_store
+        .file_path()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| target_descriptor.clone());
+    let is_separate_override = current_state
+        .local_store
+        .file_path()
+        .map(|p| p != std::path::Path::new(&current_state.seed_config_path))
+        .unwrap_or(true);
 
-    // Persist to disk; if mounted read-only (e.g. Docker :ro / ConfigMap) and hot-reload is
-    // requested, still apply in memory and return a persist_warning instead of failing 500.
-    let (persisted, persist_warning) = match write_config_atomically(&target_path, &effective_content) {
-        Ok(()) => {
-            log::info!("Admin Control Plane: Successfully persisted configuration to '{}'", target_path);
+    // Persist via pluggable PersistentConfigStore (defaults to /data/spectra-flux.toml when
+    // seed /etc/spectraflux/spectra-flux.toml is mounted read-only).
+    let (persisted, persist_warning) = match current_state.local_store.save_config(&effective_content).await {
+        Ok(()) if current_state.local_store.is_persistent() => {
+            log::info!(
+                "Admin Control Plane: Persisted configuration via {} ('{}')",
+                current_state.local_store.backend_name(),
+                target_descriptor
+            );
             (true, None)
+        }
+        Ok(()) => {
+            let warn_msg = format!(
+                "Applied in memory (hot-reloaded), using ephemeral store '{}'. Mount a writable /data volume or configure FLUX_CONFIG_STORE to persist across restarts.",
+                target_descriptor
+            );
+            (false, Some(warn_msg))
         }
         Err(e) if reload => {
             let warn_msg = format!(
-                "Applied in memory (hot-reloaded), but '{}' could not be written ({}). Update your mounted config file to persist across restarts.",
-                target_path, e
+                "Applied in memory (hot-reloaded), but '{}' could not be written ({}). Mount a writable /data volume or update your mounted config file to persist across restarts.",
+                target_descriptor, e
             );
             log::warn!("Admin Control Plane: {}", warn_msg);
             (false, Some(warn_msg))
         }
         Err(e) => {
-            log::error!("Failed to persist configuration to disk at '{}': {}", target_path, e);
+            log::error!("Failed to persist configuration to '{}': {}", target_descriptor, e);
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 serde_json::json!({
                     "error": "Storage Error",
-                    "message": format!("Failed to persist configuration to disk ({}): {}", target_path, e)
+                    "message": format!("Failed to persist configuration to '{}': {}", target_descriptor, e)
                 }).to_string(),
             );
         }
     };
+
+    let overridden_sections = if is_separate_override {
+        compute_overridden_sections(&effective_content, current_state.seed_raw_config.as_str())
+    } else {
+        Vec::new()
+    };
+    let next_using_override = is_separate_override && !overridden_sections.is_empty();
 
     let (version, hash, updated_at) = if reload {
         let new_version = current_state.version + 1;
         let new_state = crate::dynamic_state::DynamicChassisState::new(
             parsed_cfg,
             effective_content,
-            target_path,
+            target_path.clone(),
             new_version,
         )
-        .with_broker_registry(current_state.broker_registry.clone());
+        .with_broker_registry(current_state.broker_registry.clone())
+        .with_config_stores(
+            current_state.seed_config_path.clone(),
+            current_state.seed_raw_config.clone(),
+            next_using_override,
+            current_state.local_store.clone(),
+            current_state.shared_store.clone(),
+        );
         let v = new_state.version;
         let h = new_state.config_hash.clone();
         let u = new_state.updated_at_epoch_ms;
@@ -655,13 +812,18 @@ where
             "updated_at_epoch_ms": updated_at,
             "reloaded": reload,
             "persisted": persisted,
+            "backend": current_state.local_store.backend_name(),
+            "descriptor": target_descriptor,
+            "sourcePath": target_path,
+            "using_override": next_using_override,
+            "overridden_sections": overridden_sections,
             "persist_warning": persist_warning,
             "message": if reload && persisted {
-                "Configuration saved to disk and runtime hot-reloaded successfully".to_string()
+                format!("Configuration saved to '{}' and runtime hot-reloaded successfully", target_path)
             } else if reload {
-                "Configuration hot-reloaded in memory (config file is read-only)".to_string()
+                "Configuration hot-reloaded in memory (no writable config store)".to_string()
             } else {
-                "Configuration saved to disk (hot-reload skipped)".to_string()
+                format!("Configuration saved to '{}' (hot-reload skipped)", target_path)
             },
         }).to_string(),
     )
@@ -702,26 +864,68 @@ where
     };
 
     let current_state = ds.load();
-    let target_path = if !current_state.config_path.is_empty() && current_state.config_path != "built-in default (in-memory)" {
-        current_state.config_path.clone()
-    } else {
-        "spectra-flux.toml".to_string()
-    };
 
-    let content = match std::fs::read_to_string(&target_path) {
-        Ok(c) => c,
+    // Refresh Tier 3 seed/shared TOML
+    let seed_file_raw = if !current_state.seed_config_path.is_empty()
+        && current_state.seed_config_path != "built-in default (in-memory)"
+        && std::path::Path::new(&current_state.seed_config_path).exists()
+    {
+        std::fs::read_to_string(&current_state.seed_config_path).ok()
+    } else {
+        None
+    };
+    let shared_raw = if let Some(ref shared) = current_state.shared_store {
+        shared.load_config().await.ok().flatten().filter(|s| !s.trim().is_empty())
+    } else {
+        None
+    };
+    let tier3_raw = shared_raw
+        .or(seed_file_raw)
+        .unwrap_or_else(|| current_state.seed_raw_config.as_ref().clone());
+
+    let is_separate_override = current_state
+        .local_store
+        .file_path()
+        .map(|p| p != std::path::Path::new(&current_state.seed_config_path))
+        .unwrap_or(true);
+
+    let local_raw = match current_state.local_store.load_config().await {
+        Ok(opt) => opt.filter(|s| !s.trim().is_empty()),
         Err(e) => {
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 serde_json::json!({
                     "error": "Read Error",
-                    "message": format!("Failed to read configuration file '{}': {}", target_path, e)
+                    "message": format!("Failed to read config store '{}': {}", current_state.local_store.descriptor(), e)
                 }).to_string(),
             );
         }
     };
 
-    let parsed_cfg = match crate::config::FluxConfig::from_toml_str(&content) {
+    let (content, target_path, next_using_override) = if is_separate_override {
+        if let Some(local_toml) = local_raw {
+            let p = current_state
+                .local_store
+                .file_path()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| current_state.local_store.descriptor());
+            (local_toml, p, true)
+        } else {
+            (tier3_raw.clone(), current_state.seed_config_path.clone(), false)
+        }
+    } else if let Some(local_toml) = local_raw {
+        (local_toml, current_state.seed_config_path.clone(), false)
+    } else {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({
+                "error": "Read Error",
+                "message": format!("Configuration file '{}' not found on disk", current_state.seed_config_path)
+            }).to_string(),
+        );
+    };
+
+    let parsed_cfg = match crate::config::FluxConfig::from_tiered_toml(Some(&content)) {
         Ok(cfg) => cfg,
         Err(e) => {
             return json_response(
@@ -738,16 +942,23 @@ where
     let new_state = crate::dynamic_state::DynamicChassisState::new(
         parsed_cfg,
         content,
-        target_path,
+        target_path.clone(),
         new_version,
     )
-    .with_broker_registry(current_state.broker_registry.clone());
+    .with_broker_registry(current_state.broker_registry.clone())
+    .with_config_stores(
+        current_state.seed_config_path.clone(),
+        Arc::new(tier3_raw),
+        next_using_override,
+        current_state.local_store.clone(),
+        current_state.shared_store.clone(),
+    );
     let v = new_state.version;
     let h = new_state.config_hash.clone();
     let u = new_state.updated_at_epoch_ms;
     ds.store(Arc::new(new_state));
-    telemetry.record_log("INFO", &format!("Admin: Hot-reloaded configuration from disk to revision #{}", v), None);
-    log::info!("Admin: Hot-reloaded configuration from disk to revision #{}", v);
+    telemetry.record_log("INFO", &format!("Admin: Hot-reloaded configuration from '{}' to revision #{}", target_path, v), None);
+    log::info!("Admin: Hot-reloaded configuration from '{}' to revision #{}", target_path, v);
 
     json_response(
         StatusCode::OK,
@@ -757,7 +968,178 @@ where
             "hash": h,
             "updated_at_epoch_ms": u,
             "reloaded": true,
-            "message": "Configuration reloaded from disk and applied successfully"
+            "sourcePath": target_path,
+            "using_override": next_using_override,
+            "message": format!("Configuration reloaded from '{}' and applied successfully", target_path)
+        }).to_string(),
+    )
+}
+
+#[derive(serde::Deserialize, Default)]
+struct ConfigResetRequest {
+    #[serde(default)]
+    section: Option<String>,
+}
+
+/// `POST /admin/api/v1/config/reset` — resets either a single section (e.g. `services.busbar`,
+/// `mailer`, `debug`) or the entire local Tier 4 override back to Tier 3 (seed / shared store).
+pub async fn handle_config_reset<B>(
+    req: Request<B>,
+    query_string: Option<&str>,
+    dynamic_state: Option<&Arc<arc_swap::ArcSwap<crate::dynamic_state::DynamicChassisState>>>,
+    telemetry: &crate::telemetry::TelemetryClient,
+) -> Response<Full<bytes::Bytes>>
+where
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    if !is_admin_authorized(req.headers(), query_string) {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({
+                "error": "Unauthorized",
+                "message": "Missing or invalid admin authorization token (set FLUX_ADMIN_TOKEN or provide valid Authorization: Bearer <token>)"
+            }).to_string(),
+        );
+    }
+
+    let ds = match dynamic_state {
+        Some(ds) => ds,
+        None => {
+            return json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({
+                    "error": "DynamicStateUnavailable",
+                    "message": "Chassis dynamic state is not active on this node"
+                }).to_string(),
+            );
+        }
+    };
+
+    let body_bytes = match super::collect_limited_body(req.into_body(), super::MAX_ADMIN_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(err_resp) => return err_resp,
+    };
+    let reset_req: ConfigResetRequest = if body_bytes.is_empty() {
+        ConfigResetRequest::default()
+    } else {
+        serde_json::from_slice(&body_bytes).unwrap_or_default()
+    };
+
+    let current_state = ds.load();
+    let seed_raw = current_state.seed_raw_config.as_ref().clone();
+    let is_separate_override = current_state
+        .local_store
+        .file_path()
+        .map(|p| p != std::path::Path::new(&current_state.seed_config_path))
+        .unwrap_or(true);
+
+    let section_opt = reset_req
+        .section
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "all");
+
+    let (next_toml, next_using_override, next_path) = if let Some(ref sec) = section_opt {
+        let seed_section = extract_toml_section(&seed_raw, sec);
+        let merged = replace_or_remove_toml_section(
+            current_state.raw_config.as_str(),
+            sec,
+            seed_section.as_deref(),
+        );
+        let remaining = compute_overridden_sections(&merged, &seed_raw);
+        if remaining.is_empty() && is_separate_override {
+            let _ = current_state.local_store.clear_config().await;
+            (seed_raw.clone(), false, current_state.seed_config_path.clone())
+        } else {
+            let _ = current_state.local_store.save_config(&merged).await;
+            let p = current_state
+                .local_store
+                .file_path()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| current_state.local_store.descriptor());
+            (merged, is_separate_override && !remaining.is_empty(), p)
+        }
+    } else {
+        if is_separate_override {
+            let _ = current_state.local_store.clear_config().await;
+        }
+        (seed_raw.clone(), false, current_state.seed_config_path.clone())
+    };
+
+    let parsed_cfg = match crate::config::FluxConfig::from_tiered_toml(Some(&next_toml)) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({
+                    "error": "InvalidConfiguration",
+                    "message": format!("Reset configuration failed validation: {}", e)
+                }).to_string(),
+            );
+        }
+    };
+
+    let overridden_sections = if next_using_override {
+        compute_overridden_sections(&next_toml, &seed_raw)
+    } else {
+        Vec::new()
+    };
+
+    let new_version = current_state.version + 1;
+    let new_state = Arc::new(
+        crate::dynamic_state::DynamicChassisState::new(
+            parsed_cfg,
+            next_toml,
+            next_path.clone(),
+            new_version,
+        )
+        .with_broker_registry(current_state.broker_registry.clone())
+        .with_config_stores(
+            current_state.seed_config_path.clone(),
+            current_state.seed_raw_config.clone(),
+            next_using_override,
+            current_state.local_store.clone(),
+            current_state.shared_store.clone(),
+        ),
+    );
+    let v = new_state.version;
+    let h = new_state.config_hash.clone();
+    let new_registry = new_state.service_registry.clone();
+    ds.store(new_state);
+
+    let health = if let Some(svc_name) = section_opt.as_deref().and_then(|s| s.strip_prefix("services.")) {
+        new_registry.check_service_health(svc_name).await
+    } else {
+        None
+    };
+
+    telemetry.record_log(
+        "INFO",
+        &format!(
+            "Admin: Reset config ({}) to seed at revision #{}",
+            section_opt.as_deref().unwrap_or("all"),
+            v
+        ),
+        None,
+    );
+
+    json_response(
+        StatusCode::OK,
+        serde_json::json!({
+            "success": true,
+            "version": v,
+            "hash": h,
+            "reloaded": true,
+            "section": section_opt,
+            "sourcePath": next_path,
+            "using_override": next_using_override,
+            "overridden_sections": overridden_sections,
+            "health": health,
+            "message": match section_opt {
+                Some(ref s) => format!("Reset [{}] back to seed configuration", s),
+                None => format!("Reset all local overrides back to seed '{}'", current_state.seed_config_path),
+            }
         }).to_string(),
     )
 }
@@ -1153,7 +1535,7 @@ where
         &next_cfg,
     );
 
-    let parsed_cfg = match crate::config::FluxConfig::from_toml_str(&updated_toml) {
+    let parsed_cfg = match crate::config::FluxConfig::from_tiered_toml(Some(&updated_toml)) {
         Ok(cfg) => cfg,
         Err(e) => {
             return json_response(
@@ -1166,35 +1548,60 @@ where
         }
     };
 
-    let target_path = if !current_state.config_path.is_empty()
-        && current_state.config_path != "built-in default (in-memory)"
-    {
-        current_state.config_path.clone()
-    } else {
-        "spectra-flux.toml".to_string()
-    };
+    let target_descriptor = current_state.local_store.descriptor();
+    let target_path = current_state
+        .local_store
+        .file_path()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| target_descriptor.clone());
+    let is_separate_override = current_state
+        .local_store
+        .file_path()
+        .map(|p| p != std::path::Path::new(&current_state.seed_config_path))
+        .unwrap_or(true);
 
-    let (persisted, persist_warning) = match write_config_atomically(&target_path, &updated_toml) {
-        Ok(()) => (true, None),
+    let (persisted, persist_warning) = match current_state.local_store.save_config(&updated_toml).await {
+        Ok(()) if current_state.local_store.is_persistent() => (true, None),
+        Ok(()) => {
+            let warn_msg = format!(
+                "Hot-reloaded [services.{}] in memory using ephemeral store '{}'. Mount a writable /data volume or set FLUX_CONFIG_STORE to persist across restarts.",
+                service_name, target_descriptor
+            );
+            (false, Some(warn_msg))
+        }
         Err(e) => {
             let warn_msg = format!(
-                "Hot-reloaded [services.{}] in memory, but '{}' could not be written ({}). Update your mounted config file to persist across restarts.",
-                service_name, target_path, e
+                "Hot-reloaded [services.{}] in memory, but '{}' could not be written ({}). Mount a writable /data volume to persist across restarts.",
+                service_name, target_descriptor, e
             );
             log::warn!("Admin Control Plane: {}", warn_msg);
             (false, Some(warn_msg))
         }
     };
 
+    let overridden_sections = if is_separate_override {
+        compute_overridden_sections(&updated_toml, current_state.seed_raw_config.as_str())
+    } else {
+        Vec::new()
+    };
+    let next_using_override = is_separate_override && !overridden_sections.is_empty();
+
     let new_version = current_state.version + 1;
     let new_state = Arc::new(
         crate::dynamic_state::DynamicChassisState::new(
             parsed_cfg,
             updated_toml,
-            target_path,
+            target_path.clone(),
             new_version,
         )
-        .with_broker_registry(current_state.broker_registry.clone()),
+        .with_broker_registry(current_state.broker_registry.clone())
+        .with_config_stores(
+            current_state.seed_config_path.clone(),
+            current_state.seed_raw_config.clone(),
+            next_using_override,
+            current_state.local_store.clone(),
+            current_state.shared_store.clone(),
+        ),
     );
     let version = new_state.version;
     let hash = new_state.config_hash.clone();
@@ -1223,12 +1630,17 @@ where
             "updated_at_epoch_ms": updated_at,
             "reloaded": true,
             "persisted": persisted,
+            "backend": current_state.local_store.backend_name(),
+            "descriptor": target_descriptor,
+            "sourcePath": target_path,
+            "using_override": next_using_override,
+            "overridden_sections": overridden_sections,
             "persist_warning": persist_warning,
             "health": health,
             "message": if persisted {
-                format!("Service '{}' saved and hot-reloaded successfully", service_name)
+                format!("Service '{}' saved to '{}' and hot-reloaded successfully", service_name, target_path)
             } else {
-                format!("Service '{}' hot-reloaded in memory (config file is read-only)", service_name)
+                format!("Service '{}' hot-reloaded in memory (no writable config store)", service_name)
             },
         }).to_string(),
     )
@@ -1551,5 +1963,40 @@ provider = "console"
         let parsed = crate::config::FluxConfig::from_toml_str(&updated)
             .expect("appended TOML should parse");
         assert!(parsed.services.contains_key("billing"));
+    }
+
+    #[test]
+    fn test_compute_overridden_sections_and_per_section_reset() {
+        let seed = r#"
+port = 8081
+
+[services.busbar]
+url = "http://busbar:8000/graphql"
+service_type = "rest"
+health_check_path = "/healthz"
+
+[mailer]
+provider = "console"
+"#;
+        let active = r#"
+port = 8081
+
+[services.busbar]
+url = "http://busbar:8000/graphql"
+service_type = "gql"
+
+[mailer]
+provider = "resend"
+"#;
+        let diffs = compute_overridden_sections(active, seed);
+        assert_eq!(diffs, vec!["mailer".to_string(), "services.busbar".to_string()]);
+
+        // Reset ONLY services.busbar -> mailer stays overridden, busbar reverts to seed
+        let seed_busbar = extract_toml_section(seed, "services.busbar");
+        let after_reset = replace_or_remove_toml_section(active, "services.busbar", seed_busbar.as_deref());
+        let remaining = compute_overridden_sections(&after_reset, seed);
+        assert_eq!(remaining, vec!["mailer".to_string()]);
+        assert!(after_reset.contains("health_check_path = \"/healthz\""));
+        assert!(after_reset.contains("provider = \"resend\""));
     }
 }

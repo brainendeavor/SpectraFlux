@@ -653,6 +653,14 @@ where
             &telemetry,
         ).await);
     }
+    if (path == "/admin/api/v1/config/reset" || path == "/admin/api/config/reset") && method == "POST" {
+        return Ok(handlers::admin::handle_config_reset(
+            req,
+            query_string.as_deref(),
+            dynamic_state.as_ref(),
+            &telemetry,
+        ).await);
+    }
     if path == "/admin/api/v1/traces" && method == "GET" {
         return Ok(handlers::admin::handle_traces(trace_storage.as_ref(), query_string.as_deref()).await);
     }
@@ -2033,7 +2041,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-        assert_eq!(json["backend"], "disk");
+        assert_eq!(json["backend"], "file");
         assert_eq!(json["version"], 1);
         assert!(json["content"].as_str().unwrap().contains("default@example.com"));
 
