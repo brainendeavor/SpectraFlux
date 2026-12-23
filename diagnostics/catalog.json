@@ -579,6 +579,88 @@
       "deprecated_by": null,
       "order": 450,
       "docs_url": "https://fullspectra.io/x/err/FLUX-DEP-0005"
+    },
+    {
+      "code": "FLUX-ALT-0001",
+      "slug": "flux-alt-0001",
+      "domain": "alt",
+      "kind": "alert",
+      "severity": "critical",
+      "retryable": true,
+      "http_status": null,
+      "stage": "Runtime Alert (Circuit Breaker)",
+      "title": "Fluxcell Circuit Breaker Tripped Open",
+      "nature": "A Fluxcell or downstream service circuit breaker transitioned to Open after exceeding its consecutive failure threshold.",
+      "default_hint": "Inspect recent failed traces for this Fluxcell and resolve the underlying trap, timeout, or downstream outage.",
+      "causes": [
+        "Consecutive WASM traps, epoch timeouts, or downstream HTTP 5xx responses."
+      ],
+      "remediation": [
+        "Check GET /admin/api/v1/traces and GET /admin/api/v1/services/health in SpectraConsole.",
+        "Resolve the root cause so the half-open probe restores Closed state."
+      ],
+      "verification": "Confirm circuit breaker state returns to Closed.",
+      "related": [
+        "FLUX-RUN-0004",
+        "FLUX-ALT-0003"
+      ],
+      "deprecated_by": null,
+      "order": 610,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-ALT-0001"
+    },
+    {
+      "code": "FLUX-ALT-0002",
+      "slug": "flux-alt-0002",
+      "domain": "alt",
+      "kind": "alert",
+      "severity": "critical",
+      "retryable": false,
+      "http_status": null,
+      "stage": "Broker Alert (DLQ)",
+      "title": "Event Routed to Dead-Letter Queue (DLQ)",
+      "nature": "A queued event was routed to the DLQ topic after exhausting retries or explicit guest dead-lettering.",
+      "default_hint": "Inspect the DLQ record's traceId and diagnostic payload, fix the handler/data issue, and replay.",
+      "causes": [
+        "Persistent processing failure or unrecoverable payload error."
+      ],
+      "remediation": [
+        "Open the traceId in SpectraConsole -> Causal Traces to inspect the failing step and hostcall spans."
+      ],
+      "verification": "Confirm DLQ rate drops to zero after deploying the fix.",
+      "related": [
+        "FLUX-RUN-0005",
+        "GQL-ALT-0002"
+      ],
+      "deprecated_by": null,
+      "order": 620,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-ALT-0002"
+    },
+    {
+      "code": "FLUX-ALT-0003",
+      "slug": "flux-alt-0003",
+      "domain": "alt",
+      "kind": "alert",
+      "severity": "warning",
+      "retryable": true,
+      "http_status": null,
+      "stage": "Service Health Alert",
+      "title": "Downstream Service Health Degraded or Unhealthy",
+      "nature": "A configured downstream service in SpectraFlux's service registry failed its health probe or reported degraded latency/status.",
+      "default_hint": "Inspect GET /admin/api/v1/services/health for the failing service's HTTP status, latency, and TLS/network error.",
+      "causes": [
+        "Downstream microservice is down, returning 5xx, or failing TLS verification."
+      ],
+      "remediation": [
+        "Check downstream service availability and TLS configuration in SpectraConsole -> Service Registry."
+      ],
+      "verification": "Confirm GET /admin/api/v1/services/health reports status='healthy'.",
+      "related": [
+        "FLUX-ALT-0001",
+        "FLUX-ABI-0004"
+      ],
+      "deprecated_by": null,
+      "order": 630,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-ALT-0003"
     }
   ]
 }

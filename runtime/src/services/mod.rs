@@ -53,6 +53,18 @@ pub struct ServiceHealthReport {
     pub raw_response: Option<String>,
 }
 
+impl ServiceHealthReport {
+    pub fn alert_code(&self) -> Option<&'static str> {
+        if self.circuit_breaker.eq_ignore_ascii_case("open") {
+            Some(crate::error_codes::FLUX_ALT_0001.code)
+        } else if self.status != HealthState::Healthy {
+            Some(crate::error_codes::FLUX_ALT_0003.code)
+        } else {
+            None
+        }
+    }
+}
+
 /// Aggregated health check report across all registered microservices
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServicesHealthReport {

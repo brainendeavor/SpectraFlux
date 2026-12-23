@@ -28,6 +28,9 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 | [`FLUX-DEP-0002`](#flux-dep-0002) | `dep` | `error` | `error` | HTTP 400 (Deployer Integrity) | Fluxcell Artifact Integrity or Validation Failed |
 | [`FLUX-DEP-0004`](#flux-dep-0004) | `dep` | `error` | `error` | HTTP 400 (Deployer Mount) | Fluxcell Mount Path Reserved or Collision |
 | [`FLUX-DEP-0005`](#flux-dep-0005) | `dep` | `error` | `error` | HTTP 400 (Deployer Activation) | Fluxcell Activation or Removal Failed |
+| [`FLUX-ALT-0001`](#flux-alt-0001) | `alt` | `alert` | `critical` | Runtime Alert (Circuit Breaker) | Fluxcell Circuit Breaker Tripped Open |
+| [`FLUX-ALT-0002`](#flux-alt-0002) | `alt` | `alert` | `critical` | Broker Alert (DLQ) | Event Routed to Dead-Letter Queue (DLQ) |
+| [`FLUX-ALT-0003`](#flux-alt-0003) | `alt` | `alert` | `warning` | Service Health Alert | Downstream Service Health Degraded or Unhealthy |
 
 ---
 
@@ -477,4 +480,68 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 **Verification:** Confirm GET /_flux/deployer/status shows status='Active'.
 
 **Related:** [`FLUX-DEP-0002`](https://fullspectra.io/x/err/FLUX-DEP-0002), [`FLUX-DEP-0004`](https://fullspectra.io/x/err/FLUX-DEP-0004)
+
+---
+
+<a id="flux-alt-0001"></a>
+
+### `FLUX-ALT-0001` — Fluxcell Circuit Breaker Tripped Open
+
+- **Domain:** `alt` | **Kind:** `alert` | **Severity:** `critical` | **Retryable:** `true` | **HTTP Status:** `N/A` | **Stage:** Runtime Alert (Circuit Breaker)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-ALT-0001
+
+**Nature:** A Fluxcell or downstream service circuit breaker transitioned to Open after exceeding its consecutive failure threshold.
+
+**Common Causes:**
+- Consecutive WASM traps, epoch timeouts, or downstream HTTP 5xx responses.
+
+**Remediation:**
+- Check GET /admin/api/v1/traces and GET /admin/api/v1/services/health in SpectraConsole.
+- Resolve the root cause so the half-open probe restores Closed state.
+
+**Verification:** Confirm circuit breaker state returns to Closed.
+
+**Related:** [`FLUX-RUN-0004`](https://fullspectra.io/x/err/FLUX-RUN-0004), [`FLUX-ALT-0003`](https://fullspectra.io/x/err/FLUX-ALT-0003)
+
+---
+
+<a id="flux-alt-0002"></a>
+
+### `FLUX-ALT-0002` — Event Routed to Dead-Letter Queue (DLQ)
+
+- **Domain:** `alt` | **Kind:** `alert` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** Broker Alert (DLQ)
+- **Permalink:** https://fullspectra.io/x/err/FLUX-ALT-0002
+
+**Nature:** A queued event was routed to the DLQ topic after exhausting retries or explicit guest dead-lettering.
+
+**Common Causes:**
+- Persistent processing failure or unrecoverable payload error.
+
+**Remediation:**
+- Open the traceId in SpectraConsole -> Causal Traces to inspect the failing step and hostcall spans.
+
+**Verification:** Confirm DLQ rate drops to zero after deploying the fix.
+
+**Related:** [`FLUX-RUN-0005`](https://fullspectra.io/x/err/FLUX-RUN-0005), [`GQL-ALT-0002`](https://fullspectra.io/x/err/GQL-ALT-0002)
+
+---
+
+<a id="flux-alt-0003"></a>
+
+### `FLUX-ALT-0003` — Downstream Service Health Degraded or Unhealthy
+
+- **Domain:** `alt` | **Kind:** `alert` | **Severity:** `warning` | **Retryable:** `true` | **HTTP Status:** `N/A` | **Stage:** Service Health Alert
+- **Permalink:** https://fullspectra.io/x/err/FLUX-ALT-0003
+
+**Nature:** A configured downstream service in SpectraFlux's service registry failed its health probe or reported degraded latency/status.
+
+**Common Causes:**
+- Downstream microservice is down, returning 5xx, or failing TLS verification.
+
+**Remediation:**
+- Check downstream service availability and TLS configuration in SpectraConsole -> Service Registry.
+
+**Verification:** Confirm GET /admin/api/v1/services/health reports status='healthy'.
+
+**Related:** [`FLUX-ALT-0001`](https://fullspectra.io/x/err/FLUX-ALT-0001), [`FLUX-ABI-0004`](https://fullspectra.io/x/err/FLUX-ABI-0004)
 
