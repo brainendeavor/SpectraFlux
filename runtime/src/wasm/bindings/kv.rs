@@ -45,12 +45,23 @@ impl WasmHost {
                             Ok(None) => "miss",
                             Err(_) => "error",
                         };
+                        let detail = res.as_ref().err().map(|e| {
+                            let s = e.to_string();
+                            let code = if s.contains("Capability") {
+                                crate::error_codes::FLUX_ABI_0001.code
+                            } else if s.contains("bounds") || s.contains("memory") {
+                                crate::error_codes::FLUX_ABI_0002.code
+                            } else {
+                                crate::error_codes::FLUX_ABI_0003.code
+                            };
+                            format!("[{}] {}", code, s)
+                        });
                         caller.data_mut().active_host_spans.push(crate::telemetry::HostCallSpan {
                             call_type: "kv:get".to_string(),
                             target: key_captured.unwrap_or_else(|| "kv".to_string()),
                             duration_us,
                             status: status.to_string(),
-                            detail: None,
+                            detail,
                         });
 
                         match res {

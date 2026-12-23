@@ -365,6 +365,15 @@ impl EventProcessor {
         } else if dlq_requested || msg.delivery_attempt >= self.resilience.max_retries {
             if self.resilience.dlq_enabled {
                 let dlq_topic = format!("{}{}", self.resilience.dlq_topic_prefix, msg.topic);
+                let diag_env = crate::error_codes::FLUX_RUN_0005
+                    .envelope(&failure_reason)
+                    .with_trace_id(&command_id)
+                    .with_hlc(&hlc)
+                    .with_context(serde_json::json!({
+                        "original_topic": msg.topic,
+                        "dlq_topic": dlq_topic,
+                        "delivery_attempts": msg.delivery_attempt,
+                    }));
                 let envelope = serde_json::json!({
                     "messageId": msg.id,
                     "commandId": command_id,
@@ -374,6 +383,8 @@ impl EventProcessor {
                     "payload": serde_json::from_slice::<serde_json::Value>(&msg.payload).unwrap_or(serde_json::Value::Null),
                     "deliveryAttempts": msg.delivery_attempt,
                     "reason": failure_reason,
+                    "diagnosticCode": crate::error_codes::FLUX_RUN_0005.code,
+                    "diagnostic": diag_env.to_json(),
                     "failedAt": chrono::Utc::now().to_rfc3339(),
                 });
                 if let Ok(dlq_bytes) = serde_json::to_vec(&envelope) {

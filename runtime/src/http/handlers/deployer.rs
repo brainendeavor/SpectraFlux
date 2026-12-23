@@ -159,19 +159,20 @@ where
             json_response(StatusCode::CREATED, body)
         }
         Err(e) => {
-            let status = if !dep.guard().is_dev_upload_allowed() {
-                StatusCode::FORBIDDEN
+            let msg = e.to_string();
+            let lower = msg.to_ascii_lowercase();
+            let diag_def = if !dep.guard().is_dev_upload_allowed()
+                || lower.contains("lockdown")
+                || lower.contains("ssrf")
+                || lower.contains("disabled")
+            {
+                &crate::error_codes::FLUX_DEP_0001
+            } else if lower.contains("mount") || lower.contains("reserved") || lower.contains("collision") {
+                &crate::error_codes::FLUX_DEP_0004
             } else {
-                StatusCode::BAD_REQUEST
+                &crate::error_codes::FLUX_DEP_0002
             };
-            json_response(
-                status,
-                serde_json::json!({
-                    "error": "DEPLOY_ERROR",
-                    "message": e.to_string()
-                })
-                .to_string(),
-            )
+            diagnostic_response(diag_def.envelope(msg))
         }
     }
 }
@@ -233,13 +234,8 @@ where
             let body = serde_json::to_string(&record).unwrap_or_default();
             json_response(StatusCode::OK, body)
         }
-        Err(e) => json_response(
-            StatusCode::BAD_REQUEST,
-            serde_json::json!({
-                "error": "ACTIVATION_ERROR",
-                "message": e.to_string()
-            })
-            .to_string(),
+        Err(e) => diagnostic_response(
+            crate::error_codes::FLUX_DEP_0005.envelope(e.to_string()),
         ),
     }
 }

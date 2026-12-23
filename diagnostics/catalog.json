@@ -186,6 +186,399 @@
       "deprecated_by": null,
       "order": 70,
       "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0007"
+    },
+    {
+      "code": "FLUX-REQ-0001",
+      "slug": "flux-req-0001",
+      "domain": "req",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": 404,
+      "stage": "HTTP 404/405 (Router)",
+      "title": "Fluxcell Route Not Found or Method Not Allowed",
+      "nature": "No mounted Fluxcell matched the incoming HTTP path or HTTP method.",
+      "default_hint": "Verify the Fluxcell is activated and mounted at the expected path via GET /_flux/deployer/status.",
+      "causes": [
+        "Fluxcell is still in Staged state and has not been activated.",
+        "Mount path typo or unsupported HTTP method."
+      ],
+      "remediation": [
+        "Inspect active routes via GET /admin/api/v1/overview or GET /_flux/deployer/status.",
+        "Activate staged Fluxcells via POST /_flux/deployer/activate."
+      ],
+      "verification": "Retry the HTTP request against the mounted path and confirm HTTP 200.",
+      "related": [
+        "FLUX-DEP-0004",
+        "FLUX-DEP-0005"
+      ],
+      "deprecated_by": null,
+      "order": 110,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-REQ-0001"
+    },
+    {
+      "code": "FLUX-RUN-0001",
+      "slug": "flux-run-0001",
+      "domain": "run",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": 500,
+      "stage": "HTTP 500 (WASM Runtime)",
+      "title": "Fluxcell WebAssembly Trap or Execution Error",
+      "nature": "A Fluxcell guest raised a WebAssembly runtime trap, returned invalid JSON, or failed instantiation.",
+      "default_hint": "Inspect the causal trace and SpectraFlux logs for the trap backtrace and guest payload.",
+      "causes": [
+        "Unchecked panic, unreachable instruction, or integer divide-by-zero in the Fluxcell WASM binary.",
+        "Guest returned malformed UTF-8 or invalid JSON output."
+      ],
+      "remediation": [
+        "Inspect GET /admin/api/v1/traces/<trace_id> to see the failing step and hostcall spans.",
+        "Fix the guest panic or JSON serialization bug, rebuild the .wasm artifact, and redeploy."
+      ],
+      "verification": "Replay the request and verify GET /admin/api/v1/traces/<trace_id> reports status='completed'.",
+      "related": [
+        "FLUX-RUN-0002",
+        "FLUX-RUN-0003",
+        "FLUX-RUN-0004"
+      ],
+      "deprecated_by": null,
+      "order": 210,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0001"
+    },
+    {
+      "code": "FLUX-RUN-0002",
+      "slug": "flux-run-0002",
+      "domain": "run",
+      "kind": "error",
+      "severity": "critical",
+      "retryable": false,
+      "http_status": 500,
+      "stage": "HTTP 500 (WASM Memory)",
+      "title": "Fluxcell Out-of-Memory Limit Exceeded",
+      "nature": "The Fluxcell WASM guest attempted to grow linear memory beyond its configured Wasmtime StoreLimits ceiling.",
+      "default_hint": "Reduce guest allocations/payload size or raise max_memory_mb in the Fluxcell execution profile.",
+      "causes": [
+        "Unbounded buffer allocation or large JSON deserialization inside the WASM guest."
+      ],
+      "remediation": [
+        "Profile guest memory usage and stream or paginate large datasets.",
+        "Increase memory limits in the execution profile if the workload legitimately needs more linear memory."
+      ],
+      "verification": "Re-run the workload and confirm no OOM trap occurs.",
+      "related": [
+        "FLUX-RUN-0001"
+      ],
+      "deprecated_by": null,
+      "order": 220,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0002"
+    },
+    {
+      "code": "FLUX-RUN-0003",
+      "slug": "flux-run-0003",
+      "domain": "run",
+      "kind": "error",
+      "severity": "error",
+      "retryable": true,
+      "http_status": 504,
+      "stage": "HTTP 504 (WASM Epoch Timeout)",
+      "title": "Fluxcell Execution Timed Out",
+      "nature": "The Fluxcell exceeded its configured Wasmtime epoch deadline and was interrupted by the host.",
+      "default_hint": "Inspect slow host_db or host_service spans in the causal trace, or increase execution_timeout_ms in the profile.",
+      "causes": [
+        "A slow downstream PostgreSQL query or HTTP service call stalled past the epoch deadline.",
+        "An infinite loop or CPU-bound computation inside the WASM guest."
+      ],
+      "remediation": [
+        "Inspect GET /admin/api/v1/traces/<trace_id> to identify the slowest hostcall span.",
+        "Check SpectraPG slow queries or pool saturation for the same trace_id.",
+        "Increase execution_timeout_ms in the Fluxcell profile if legitimately long-running."
+      ],
+      "verification": "Re-run the operation and confirm it completes within the configured deadline.",
+      "related": [
+        "FLUX-RUN-0004",
+        "FLUX-ABI-0004"
+      ],
+      "deprecated_by": null,
+      "order": 230,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0003"
+    },
+    {
+      "code": "FLUX-RUN-0004",
+      "slug": "flux-run-0004",
+      "domain": "run",
+      "kind": "error",
+      "severity": "error",
+      "retryable": true,
+      "http_status": 503,
+      "stage": "HTTP 503 (Circuit Breaker)",
+      "title": "Fluxcell Circuit Breaker Open",
+      "nature": "SpectraFlux short-circuited execution because consecutive failures tripped the Fluxcell's circuit breaker open.",
+      "default_hint": "Wait for the circuit breaker half-open probe window after resolving the underlying trap, timeout, or downstream outage.",
+      "causes": [
+        "Repeated WASM traps, timeouts, or downstream database/service errors tripped the circuit breaker."
+      ],
+      "remediation": [
+        "Inspect recent failed traces for this Fluxcell to fix the underlying cause.",
+        "Allow the half-open probe to succeed or redeploy a fixed Fluxcell version."
+      ],
+      "verification": "Confirm circuit breaker transitions back to Closed and requests return HTTP 200.",
+      "related": [
+        "FLUX-RUN-0001",
+        "FLUX-RUN-0003"
+      ],
+      "deprecated_by": null,
+      "order": 240,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0004"
+    },
+    {
+      "code": "FLUX-RUN-0005",
+      "slug": "flux-run-0005",
+      "domain": "run",
+      "kind": "error",
+      "severity": "critical",
+      "retryable": false,
+      "http_status": null,
+      "stage": "Broker Consumer (DLQ)",
+      "title": "Event Processing Exhausted Retries and Routed to DLQ",
+      "nature": "A queued broker event failed processing across all retry attempts (or explicitly requested dead-lettering) and was published to the dead-letter queue.",
+      "default_hint": "Inspect the DLQ envelope's commandId/traceId and reason, fix the Fluxcell or data issue, and replay the event.",
+      "causes": [
+        "Poison message payload, schema mismatch, or persistent downstream failure exceeding max_retries."
+      ],
+      "remediation": [
+        "Inspect the causal trace using the DLQ envelope's traceId.",
+        "Fix the root cause and replay the event from the DLQ topic."
+      ],
+      "verification": "Confirm replayed event completes with status='completed' in /admin/api/v1/traces.",
+      "related": [
+        "FLUX-RUN-0001",
+        "FLUX-RUN-0003"
+      ],
+      "deprecated_by": null,
+      "order": 250,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0005"
+    },
+    {
+      "code": "FLUX-ABI-0001",
+      "slug": "flux-abi-0001",
+      "domain": "abi",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": null,
+      "stage": "WASM Hostcall ABI",
+      "title": "Hostcall Capability Denied",
+      "nature": "A Fluxcell guest invoked a host ABI function (kv_store, checkpoint, host_db, host_broker, host_service, host_mailer) without the required capability granted.",
+      "default_hint": "Declare the required capability in the Fluxcell manifest or spectra-flux.toml permissions.",
+      "causes": [
+        "Fluxcell attempted an undeclared hostcall outside its least-privilege sandbox."
+      ],
+      "remediation": [
+        "Grant the required capability in the Fluxcell's configuration if legitimate, or remove the hostcall."
+      ],
+      "verification": "Inspect host_calls in GET /admin/api/v1/traces/<trace_id> and confirm status='ok'.",
+      "related": [
+        "FLUX-ABI-0002",
+        "FLUX-ABI-0003"
+      ],
+      "deprecated_by": null,
+      "order": 310,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-ABI-0001"
+    },
+    {
+      "code": "FLUX-ABI-0002",
+      "slug": "flux-abi-0002",
+      "domain": "abi",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": null,
+      "stage": "WASM Hostcall ABI",
+      "title": "Guest Linear Memory Pointer Out of Bounds",
+      "nature": "A Fluxcell guest passed an invalid or out-of-bounds (ptr, len) slice to a host ABI function.",
+      "default_hint": "Verify the Fluxcell SDK ABI version matches the SpectraFlux host runtime.",
+      "causes": [
+        "Corrupted pointer/length packing or mismatched guest SDK ABI."
+      ],
+      "remediation": [
+        "Rebuild the Fluxcell against the matching SpectraFlux guest SDK."
+      ],
+      "verification": "Confirm hostcall spans succeed without memory bounds errors.",
+      "related": [
+        "FLUX-ABI-0001",
+        "FLUX-RUN-0001"
+      ],
+      "deprecated_by": null,
+      "order": 320,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-ABI-0002"
+    },
+    {
+      "code": "FLUX-ABI-0003",
+      "slug": "flux-abi-0003",
+      "domain": "abi",
+      "kind": "error",
+      "severity": "error",
+      "retryable": true,
+      "http_status": null,
+      "stage": "WASM Hostcall ABI",
+      "title": "Storage or Broker Hostcall Failed",
+      "nature": "A hostcall to kv_store, checkpoint, host_redis, or host_broker failed due to a backing storage or broker I/O error.",
+      "default_hint": "Verify internal-storage, fluxcell-storage, and broker connectivity.",
+      "causes": [
+        "Storage tier unavailable, disk full, or broker publish error."
+      ],
+      "remediation": [
+        "Check SpectraFlux logs and storage/broker health.",
+        "Ensure /data volume is writable and has free space."
+      ],
+      "verification": "Confirm host_calls in /admin/api/v1/traces/<trace_id> return status='ok'.",
+      "related": [
+        "FLUX-CFG-0005",
+        "FLUX-CFG-0007"
+      ],
+      "deprecated_by": null,
+      "order": 330,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-ABI-0003"
+    },
+    {
+      "code": "FLUX-ABI-0004",
+      "slug": "flux-abi-0004",
+      "domain": "abi",
+      "kind": "error",
+      "severity": "error",
+      "retryable": true,
+      "http_status": null,
+      "stage": "WASM Hostcall ABI",
+      "title": "Database or Service Hostcall Failed",
+      "nature": "A host_db, host_service, or host_mailer hostcall returned an error from PostgreSQL or a downstream HTTP service.",
+      "default_hint": "Inspect the hostcall error detail and correlated SpectraPG trace for the same trace_id.",
+      "causes": [
+        "SQL constraint/syntax error, PostgreSQL connection failure, or downstream HTTP 4xx/5xx."
+      ],
+      "remediation": [
+        "Open the causal trace in SpectraConsole to inspect the correlated SpectraPG query or downstream service error."
+      ],
+      "verification": "Confirm the hostcall succeeds and returns expected rows/payload.",
+      "related": [
+        "FLUX-CFG-0006",
+        "FLUX-RUN-0003"
+      ],
+      "deprecated_by": null,
+      "order": 340,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-ABI-0004"
+    },
+    {
+      "code": "FLUX-DEP-0001",
+      "slug": "flux-dep-0001",
+      "domain": "dep",
+      "kind": "error",
+      "severity": "warning",
+      "retryable": false,
+      "http_status": 403,
+      "stage": "HTTP 403 (Deployer SSRF/Guard)",
+      "title": "Fluxcell Deployment Blocked by SSRF Shield or Lockdown",
+      "nature": "The deployer rejected a remote artifact URL or upload because it violated the SSRF allowlist/private-IP shield or the deployment killswitch is locked down.",
+      "default_hint": "Host .wasm artifacts on an HTTPS allowlisted origin resolving to public IPs, and verify deployment killswitches are enabled.",
+      "causes": [
+        "Artifact URL uses http://, an unallowlisted host, or resolves to loopback/RFC1918/metadata IP (169.254.169.254).",
+        "Emergency deployment lockdown killswitch is active."
+      ],
+      "remediation": [
+        "Publish the .wasm artifact to an HTTPS allowlisted host (e.g. GitHub Releases, S3, R2).",
+        "Verify killswitch state via GET /_flux/deployer/status."
+      ],
+      "verification": "Re-submit deployment from an allowlisted HTTPS URL and confirm it stages cleanly.",
+      "related": [
+        "FLUX-CFG-0002",
+        "FLUX-CFG-0003"
+      ],
+      "deprecated_by": null,
+      "order": 410,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-DEP-0001"
+    },
+    {
+      "code": "FLUX-DEP-0002",
+      "slug": "flux-dep-0002",
+      "domain": "dep",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": 400,
+      "stage": "HTTP 400 (Deployer Integrity)",
+      "title": "Fluxcell Artifact Integrity or Validation Failed",
+      "nature": "The uploaded or fetched .wasm artifact failed SHA-256 verification, WASM magic header inspection, Wasmtime compilation, or payload validation.",
+      "default_hint": "Verify the artifact is a valid compiled .wasm binary and its SHA-256 digest matches.",
+      "causes": [
+        "SHA-256 checksum mismatch between manifest and binary.",
+        "Corrupted upload, non-WASM file, or incompatible Wasmtime module."
+      ],
+      "remediation": [
+        "Recompute sha256sum on the compiled .wasm binary and retry the upload/deploy."
+      ],
+      "verification": "Confirm POST /_flux/deployer/upload returns HTTP 201 Created.",
+      "related": [
+        "FLUX-DEP-0001",
+        "FLUX-DEP-0004"
+      ],
+      "deprecated_by": null,
+      "order": 420,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-DEP-0002"
+    },
+    {
+      "code": "FLUX-DEP-0004",
+      "slug": "flux-dep-0004",
+      "domain": "dep",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": 400,
+      "stage": "HTTP 400 (Deployer Mount)",
+      "title": "Fluxcell Mount Path Reserved or Collision",
+      "nature": "The requested HTTP mount path conflicts with a reserved SpectraFlux control-plane prefix or an already mounted Fluxcell.",
+      "default_hint": "Choose a non-reserved, unique mount_path (avoid /admin, /_flux, /healthz, /readyz, /metrics).",
+      "causes": [
+        "Attempting to mount a Fluxcell over /admin/* or /_flux/*.",
+        "Two Fluxcells claiming the same HTTP route prefix."
+      ],
+      "remediation": [
+        "Assign a distinct mount_path and re-stage/activate the Fluxcell."
+      ],
+      "verification": "Confirm GET /_flux/deployer/status shows the Fluxcell mounted cleanly.",
+      "related": [
+        "FLUX-REQ-0001",
+        "FLUX-DEP-0005"
+      ],
+      "deprecated_by": null,
+      "order": 440,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-DEP-0004"
+    },
+    {
+      "code": "FLUX-DEP-0005",
+      "slug": "flux-dep-0005",
+      "domain": "dep",
+      "kind": "error",
+      "severity": "error",
+      "retryable": false,
+      "http_status": 400,
+      "stage": "HTTP 400 (Deployer Activation)",
+      "title": "Fluxcell Activation or Removal Failed",
+      "nature": "Activating or removing a staged Fluxcell failed due to a missing record, SHA-256 mismatch, or runtime swap error.",
+      "default_hint": "Verify the Fluxcell name and exact staged SHA-256 digest via GET /_flux/deployer/status.",
+      "causes": [
+        "Requested Fluxcell name or SHA-256 is not present in the deployer registry."
+      ],
+      "remediation": [
+        "List staged Fluxcells via GET /_flux/deployer/status and pass the exact name and sha256 to POST /_flux/deployer/activate."
+      ],
+      "verification": "Confirm GET /_flux/deployer/status shows status='Active'.",
+      "related": [
+        "FLUX-DEP-0002",
+        "FLUX-DEP-0004"
+      ],
+      "deprecated_by": null,
+      "order": 450,
+      "docs_url": "https://fullspectra.io/x/err/FLUX-DEP-0005"
     }
   ]
 }

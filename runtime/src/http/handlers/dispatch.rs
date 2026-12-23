@@ -144,15 +144,15 @@ where
                     });
                 }
 
+                let env = crate::error_codes::FLUX_REQ_0001
+                    .envelope("No fluxcell route matches request")
+                    .with_http_status(404)
+                    .with_trace_id(&trace_id_resp)
+                    .with_hlc(&hlc_resp)
+                    .with_context(serde_json::json!({ "method": method, "path": path }));
                 return super::json_response_with_trace(
                     StatusCode::NOT_FOUND,
-                    serde_json::json!({
-                        "error": "NOT_FOUND",
-                        "message": "No fluxcell route matches request",
-                        "trace_id": trace_id_resp,
-                        "hlc": hlc_resp,
-                    })
-                    .to_string(),
+                    env.to_json().to_string(),
                     &trace_id_resp,
                     Some(&hlc_resp),
                 );
@@ -197,32 +197,34 @@ where
                     });
                 }
 
+                let env = crate::error_codes::FLUX_REQ_0001
+                    .envelope(format!("Method '{}' is not allowed for path '{}'", method, path))
+                    .with_http_status(405)
+                    .with_trace_id(&trace_id_resp)
+                    .with_hlc(&hlc_resp)
+                    .with_context(serde_json::json!({ "method": method, "path": path, "allow": allow_header }));
                 return Response::builder()
                     .status(StatusCode::METHOD_NOT_ALLOWED)
                     .header("Content-Type", "application/json")
                     .header("Allow", allow_header)
+                    .header(
+                        crate::error_codes::HEADER_DIAGNOSTIC_SCHEMA,
+                        crate::error_codes::DIAGNOSTIC_ENVELOPE_SCHEMA,
+                    )
+                    .header(crate::error_codes::HEADER_ERROR_CODE, env.code())
                     .header(crate::error_codes::HEADER_TRACE_ID, &trace_id_resp)
                     .header(crate::error_codes::HEADER_HLC, &hlc_resp)
-                    .body(Full::new(bytes::Bytes::from(
-                        serde_json::json!({
-                            "error": "METHOD_NOT_ALLOWED",
-                            "trace_id": trace_id_resp,
-                            "hlc": hlc_resp,
-                        })
-                        .to_string(),
-                    )))
+                    .body(Full::new(bytes::Bytes::from(env.to_json().to_string())))
                     .unwrap_or_else(|_| Response::new(Full::new(bytes::Bytes::new())));
             }
             Err(e) => {
+                let env = crate::error_codes::FLUX_RUN_0001
+                    .envelope(format!("Router error: {}", e))
+                    .with_trace_id(&trace_id_resp)
+                    .with_hlc(&hlc_resp);
                 return super::json_response_with_trace(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    serde_json::json!({
-                        "error": "ROUTER_ERROR",
-                        "message": e.to_string(),
-                        "trace_id": trace_id_resp,
-                        "hlc": hlc_resp,
-                    })
-                    .to_string(),
+                    env.to_json().to_string(),
                     &trace_id_resp,
                     Some(&hlc_resp),
                 );
@@ -414,18 +416,36 @@ where
                 });
             }
 
-            super::json_response_with_trace(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                serde_json::json!({
-                    "error": "FLUXCELL_DISPATCH_ERROR",
-                    "message": e.to_string(),
-                    "trace_id": trace_id_resp,
-                    "hlc": hlc_resp,
-                })
-                .to_string(),
-                &trace_id_resp,
-                Some(&hlc_resp),
-            )
+            let err_str = e.to_string();
+            let err_lower = err_str.to_ascii_lowercase();
+            let diag_def = if err_lower.contains("circuit") && err_lower.contains("open") {
+                &crate::error_codes::FLUX_RUN_0004
+            } else if err_lower.contains("epoch") || err_lower.contains("timed out") || err_lower.contains("timeout") {
+                &crate::error_codes::FLUX_RUN_0003
+            } else if err_lower.contains("out of memory") || err_lower.contains("oom") || err_lower.contains("memory") && err_lower.contains("limit") {
+                &crate::error_codes::FLUX_RUN_0002
+            } else {
+                &crate::error_codes::FLUX_RUN_0001
+            };
+            let env = diag_def
+                .envelope(&err_str)
+                .with_trace_id(&trace_id_resp)
+                .with_hlc(&hlc_resp)
+                .with_context(serde_json::json!({ "fluxcell": fluxcell_name, "path": path }));
+            let status = StatusCode::from_u16(env.http_status())
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            Response::builder()
+                .status(status)
+                .header("Content-Type", "application/json")
+                .header(
+                    crate::error_codes::HEADER_DIAGNOSTIC_SCHEMA,
+                    crate::error_codes::DIAGNOSTIC_ENVELOPE_SCHEMA,
+                )
+                .header(crate::error_codes::HEADER_ERROR_CODE, env.code())
+                .header(crate::error_codes::HEADER_TRACE_ID, &trace_id_resp)
+                .header(crate::error_codes::HEADER_HLC, &hlc_resp)
+                .body(Full::new(bytes::Bytes::from(env.to_json().to_string())))
+                .unwrap_or_else(|_| Response::new(Full::new(bytes::Bytes::new())))
         }
     }
 }
