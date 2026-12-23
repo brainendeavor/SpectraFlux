@@ -599,19 +599,32 @@ where
         "spectra-flux.toml".to_string()
     };
 
-    // Persist to disk
-    if let Err(e) = write_config_atomically(&target_path, &effective_content) {
-        log::error!("Failed to persist configuration to disk at '{}': {}", target_path, e);
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            serde_json::json!({
-                "error": "Storage Error",
-                "message": format!("Failed to persist configuration to disk ({}): {}", target_path, e)
-            }).to_string(),
-        );
-    }
-
-    log::info!("Admin Control Plane: Successfully persisted configuration to '{}'", target_path);
+    // Persist to disk; if mounted read-only (e.g. Docker :ro / ConfigMap) and hot-reload is
+    // requested, still apply in memory and return a persist_warning instead of failing 500.
+    let (persisted, persist_warning) = match write_config_atomically(&target_path, &effective_content) {
+        Ok(()) => {
+            log::info!("Admin Control Plane: Successfully persisted configuration to '{}'", target_path);
+            (true, None)
+        }
+        Err(e) if reload => {
+            let warn_msg = format!(
+                "Applied in memory (hot-reloaded), but '{}' could not be written ({}). Update your mounted config file to persist across restarts.",
+                target_path, e
+            );
+            log::warn!("Admin Control Plane: {}", warn_msg);
+            (false, Some(warn_msg))
+        }
+        Err(e) => {
+            log::error!("Failed to persist configuration to disk at '{}': {}", target_path, e);
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({
+                    "error": "Storage Error",
+                    "message": format!("Failed to persist configuration to disk ({}): {}", target_path, e)
+                }).to_string(),
+            );
+        }
+    };
 
     let (version, hash, updated_at) = if reload {
         let new_version = current_state.version + 1;
@@ -641,8 +654,12 @@ where
             "hash": hash,
             "updated_at_epoch_ms": updated_at,
             "reloaded": reload,
-            "message": if reload {
+            "persisted": persisted,
+            "persist_warning": persist_warning,
+            "message": if reload && persisted {
                 "Configuration saved to disk and runtime hot-reloaded successfully".to_string()
+            } else if reload {
+                "Configuration hot-reloaded in memory (config file is read-only)".to_string()
             } else {
                 "Configuration saved to disk (hot-reload skipped)".to_string()
             },
@@ -1157,21 +1174,17 @@ where
         "spectra-flux.toml".to_string()
     };
 
-    if let Err(e) = write_config_atomically(&target_path, &updated_toml) {
-        log::error!(
-            "Failed to persist updated service '{}' to '{}': {}",
-            service_name,
-            target_path,
-            e
-        );
-        return json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            serde_json::json!({
-                "error": "StorageError",
-                "message": format!("Failed to persist configuration to disk ({}): {}", target_path, e)
-            }).to_string(),
-        );
-    }
+    let (persisted, persist_warning) = match write_config_atomically(&target_path, &updated_toml) {
+        Ok(()) => (true, None),
+        Err(e) => {
+            let warn_msg = format!(
+                "Hot-reloaded [services.{}] in memory, but '{}' could not be written ({}). Update your mounted config file to persist across restarts.",
+                service_name, target_path, e
+            );
+            log::warn!("Admin Control Plane: {}", warn_msg);
+            (false, Some(warn_msg))
+        }
+    };
 
     let new_version = current_state.version + 1;
     let new_state = Arc::new(
@@ -1209,8 +1222,14 @@ where
             "hash": hash,
             "updated_at_epoch_ms": updated_at,
             "reloaded": true,
+            "persisted": persisted,
+            "persist_warning": persist_warning,
             "health": health,
-            "message": format!("Service '{}' saved and hot-reloaded successfully", service_name),
+            "message": if persisted {
+                format!("Service '{}' saved and hot-reloaded successfully", service_name)
+            } else {
+                format!("Service '{}' hot-reloaded in memory (config file is read-only)", service_name)
+            },
         }).to_string(),
     )
 }
