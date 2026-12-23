@@ -1,4 +1,4 @@
-use super::json_response;
+use super::{diagnostic_response, json_response};
 use crate::deployer::FluxcellDeployer;
 use crate::http::simple_url_decode;
 use http_body_util::Full;
@@ -18,9 +18,8 @@ pub fn handle_status(
         });
         json_response(StatusCode::OK, body.to_string())
     } else {
-        json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{\"error\":\"DEPLOYER_NOT_ENABLED\"}",
+        diagnostic_response(
+            crate::error_codes::FLUX_CFG_0003.envelope("Dynamic Fluxcell deployer is not enabled"),
         )
     }
 }
@@ -33,9 +32,8 @@ pub fn handle_history(
         let body = serde_json::json!({ "events": events });
         json_response(StatusCode::OK, body.to_string())
     } else {
-        json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{\"error\":\"DEPLOYER_NOT_ENABLED\"}",
+        diagnostic_response(
+            crate::error_codes::FLUX_CFG_0003.envelope("Dynamic Fluxcell deployer is not enabled"),
         )
     }
 }
@@ -51,18 +49,18 @@ where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     if !super::admin::is_deployer_authorized(req.headers(), query_string) {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid admin token required (FLUX_ADMIN_TOKEN)"}"#,
+        return diagnostic_response(
+            crate::error_codes::FLUX_CFG_0002
+                .envelope("Valid admin token required (FLUX_ADMIN_TOKEN)"),
         );
     }
 
     let dep = match deployer {
         Some(d) => d,
         None => {
-            return json_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "{\"error\":\"DEPLOYER_NOT_ENABLED\"}",
+            return diagnostic_response(
+                crate::error_codes::FLUX_CFG_0003
+                    .envelope("Dynamic Fluxcell deployer is not enabled"),
             );
         }
     };
@@ -189,18 +187,18 @@ where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     if !super::admin::is_deployer_authorized(req.headers(), query_string) {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid admin token required (FLUX_ADMIN_TOKEN)"}"#,
+        return diagnostic_response(
+            crate::error_codes::FLUX_CFG_0002
+                .envelope("Valid admin token required (FLUX_ADMIN_TOKEN)"),
         );
     }
 
     let dep = match deployer {
         Some(d) => d,
         None => {
-            return json_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "{\"error\":\"DEPLOYER_NOT_ENABLED\"}",
+            return diagnostic_response(
+                crate::error_codes::FLUX_CFG_0003
+                    .envelope("Dynamic Fluxcell deployer is not enabled"),
             );
         }
     };
@@ -221,7 +219,11 @@ where
         Err(e) => {
             return json_response(
                 StatusCode::BAD_REQUEST,
-                format!("{{\"error\":\"INVALID_PAYLOAD\",\"message\":\"{}\"}}", e),
+                serde_json::json!({
+                    "error": "INVALID_PAYLOAD",
+                    "message": e.to_string()
+                })
+                .to_string(),
             );
         }
     };
@@ -249,18 +251,18 @@ pub fn handle_remove(
     query_string: Option<&str>,
 ) -> Response<Full<bytes::Bytes>> {
     if !super::admin::is_deployer_authorized(headers, query_string) {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            r#"{"error":"DEPLOY_UNAUTHORIZED","message":"Valid admin token required (FLUX_ADMIN_TOKEN)"}"#,
+        return diagnostic_response(
+            crate::error_codes::FLUX_CFG_0002
+                .envelope("Valid admin token required (FLUX_ADMIN_TOKEN)"),
         );
     }
 
     let dep = match deployer {
         Some(d) => d,
         None => {
-            return json_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "{\"error\":\"DEPLOYER_NOT_ENABLED\"}",
+            return diagnostic_response(
+                crate::error_codes::FLUX_CFG_0003
+                    .envelope("Dynamic Fluxcell deployer is not enabled"),
             );
         }
     };

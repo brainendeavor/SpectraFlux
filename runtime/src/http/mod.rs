@@ -570,27 +570,17 @@ where
 
     if is_deployer_route {
         if !handlers::admin::is_deployer_authorized(req.headers(), query_string.as_deref()) {
-            let body = crate::error_codes::FLUX_CFG_0002.json_body(
-                "UNAUTHORIZED",
-                "Deployer endpoint requires valid FLUX_ADMIN_TOKEN",
-                None,
-            );
-            return Ok(handlers::json_response(
-                hyper::StatusCode::UNAUTHORIZED,
-                body.to_string(),
-            ));
+            let env = crate::error_codes::FLUX_CFG_0002
+                .envelope("Deployer endpoint requires valid FLUX_ADMIN_TOKEN")
+                .with_context(serde_json::json!({ "path": path }));
+            return Ok(handlers::diagnostic_response(env));
         }
     } else if is_admin_api_route {
         if !handlers::admin::is_admin_authorized(req.headers(), query_string.as_deref()) {
-            let body = crate::error_codes::FLUX_CFG_0001.json_body(
-                "UNAUTHORIZED",
-                "Admin endpoint requires valid FLUX_ADMIN_TOKEN",
-                None,
-            );
-            return Ok(handlers::json_response(
-                hyper::StatusCode::UNAUTHORIZED,
-                body.to_string(),
-            ));
+            let env = crate::error_codes::FLUX_CFG_0001
+                .envelope("Admin endpoint requires valid FLUX_ADMIN_TOKEN")
+                .with_context(serde_json::json!({ "path": path }));
+            return Ok(handlers::diagnostic_response(env));
         }
     }
 

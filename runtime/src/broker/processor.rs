@@ -335,8 +335,8 @@ impl EventProcessor {
         let terminal_output = steps.last().and_then(|s| s.output_preview.clone());
 
         let trace = DomainOperationTrace {
-            command_id,
-            hlc,
+            command_id: command_id.clone(),
+            hlc: hlc.clone(),
             topic: msg.topic.clone(),
             operation_name,
             ingress: "QUEUE".to_string(),
@@ -367,6 +367,9 @@ impl EventProcessor {
                 let dlq_topic = format!("{}{}", self.resilience.dlq_topic_prefix, msg.topic);
                 let envelope = serde_json::json!({
                     "messageId": msg.id,
+                    "commandId": command_id,
+                    "traceId": command_id,
+                    "hlc": hlc,
                     "originalTopic": msg.topic,
                     "payload": serde_json::from_slice::<serde_json::Value>(&msg.payload).unwrap_or(serde_json::Value::Null),
                     "deliveryAttempts": msg.delivery_attempt,
@@ -378,10 +381,10 @@ impl EventProcessor {
                     self.telemetry.record_log(
                         "WARN",
                         &format!(
-                            "Event '{}' routed to DLQ topic '{}' after {} attempts: {}",
-                            msg.id, dlq_topic, msg.delivery_attempt, failure_reason
+                            "Event '{}' (trace_id={}) routed to DLQ topic '{}' after {} attempts: {}",
+                            msg.id, command_id, dlq_topic, msg.delivery_attempt, failure_reason
                         ),
-                        None,
+                        Some(hlc.clone()),
                     );
                 }
             }
@@ -399,10 +402,10 @@ impl EventProcessor {
             self.telemetry.record_log(
                 "WARN",
                 &format!(
-                    "Event '{}' nacked (attempt {}/{}), retrying in {:?}: {}",
-                    msg.id, msg.delivery_attempt, self.resilience.max_retries, delay, failure_reason
+                    "Event '{}' (trace_id={}) nacked (attempt {}/{}), retrying in {:?}: {}",
+                    msg.id, command_id, msg.delivery_attempt, self.resilience.max_retries, delay, failure_reason
                 ),
-                None,
+                Some(hlc),
             );
             let _ = self.broker.nack(msg, delay).await;
         }

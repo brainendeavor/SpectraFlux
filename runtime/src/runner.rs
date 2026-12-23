@@ -34,7 +34,10 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
             res
         }
         Err(e) => {
-            log::warn!("Could not load '{}' ({}). Falling back to default configuration.", config_path, e);
+            log::warn!(
+                "{}. Falling back to default configuration.",
+                crate::error_codes::FLUX_CFG_0004.format_log(format!("Could not load '{}': {}", config_path, e))
+            );
             (FluxConfig::default_local(), "built-in default (in-memory)".to_string())
         }
     };
@@ -169,13 +172,23 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
     log::info!("Initializing internal storage from '{}'...", config.internal_storage.url);
     let internal_storage = create_storage_from_url(&config.internal_storage.url)
         .await
-        .context("Failed to initialize internal storage engine")?;
+        .with_context(|| {
+            crate::error_codes::FLUX_CFG_0007.format_log(format!(
+                "Failed to initialize internal storage '{}'",
+                config.internal_storage.url
+            ))
+        })?;
     telemetry.record_log("INFO", &format!("Internal storage '{}' ready", config.internal_storage.url), None);
 
     log::info!("Initializing fluxcell storage from '{}'...", config.fluxcell_storage.url);
     let fluxcell_storage = create_storage_from_url(&config.fluxcell_storage.url)
         .await
-        .context("Failed to initialize fluxcell storage engine")?;
+        .with_context(|| {
+            crate::error_codes::FLUX_CFG_0007.format_log(format!(
+                "Failed to initialize fluxcell storage '{}'",
+                config.fluxcell_storage.url
+            ))
+        })?;
     telemetry.record_log("INFO", &format!("Fluxcell storage '{}' ready", config.fluxcell_storage.url), None);
 
     let trace_storage = Arc::new(crate::telemetry::DomainTraceStorage::new_with_modes(
@@ -192,7 +205,13 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
             Ok(db) => {
                 if db_cfg.auto_migrate {
                     if let Err(e) = db.run_migrations().await {
-                        log::warn!("Failed to auto-run dbmate migrations for database '{}': {:#}", name, e);
+                        log::warn!(
+                            "{}",
+                            crate::error_codes::FLUX_CFG_0006.format_log(format!(
+                                "Failed to auto-run dbmate migrations for database '{}': {:#}",
+                                name, e
+                            ))
+                        );
                     }
                 }
                 let is_default = name == "default";
@@ -201,7 +220,13 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
                 log::info!("Database '{}' registered", name);
             }
             Err(e) => {
-                log::warn!("Failed to initialize database '{}': {:#}", name, e);
+                log::warn!(
+                    "{}",
+                    crate::error_codes::FLUX_CFG_0006.format_log(format!(
+                        "Failed to initialize database '{}': {:#}",
+                        name, e
+                    ))
+                );
             }
         }
     }
@@ -445,7 +470,10 @@ pub async fn start_server(config_override: Option<String>) -> Result<()> {
             processor.spawn_consumer_loop(subjects, group);
         }
         Err(e) => {
-            log::warn!("Broker connection failed: {}. Continuing in standalone API mode.", e);
+            log::warn!(
+                "{}. Continuing in standalone API mode.",
+                crate::error_codes::FLUX_CFG_0005.format_log(format!("Broker connection failed: {}", e))
+            );
         }
     }
 

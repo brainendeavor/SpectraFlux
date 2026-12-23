@@ -77,6 +77,8 @@ where
                     .as_millis()
             )
         });
+    let trace_id_resp = command_id.clone();
+    let hlc_resp = hlc.clone();
 
     let operation_name = payload_val
         .get("operationName")
@@ -142,9 +144,17 @@ where
                     });
                 }
 
-                return json_response(
+                return super::json_response_with_trace(
                     StatusCode::NOT_FOUND,
-                    "{\"error\":\"NOT_FOUND\",\"message\":\"No fluxcell route matches request\"}",
+                    serde_json::json!({
+                        "error": "NOT_FOUND",
+                        "message": "No fluxcell route matches request",
+                        "trace_id": trace_id_resp,
+                        "hlc": hlc_resp,
+                    })
+                    .to_string(),
+                    &trace_id_resp,
+                    Some(&hlc_resp),
                 );
             }
             Err(RouterError::MethodNotAllowed { allowed, .. }) => {
@@ -191,15 +201,30 @@ where
                     .status(StatusCode::METHOD_NOT_ALLOWED)
                     .header("Content-Type", "application/json")
                     .header("Allow", allow_header)
+                    .header(crate::error_codes::HEADER_TRACE_ID, &trace_id_resp)
+                    .header(crate::error_codes::HEADER_HLC, &hlc_resp)
                     .body(Full::new(bytes::Bytes::from(
-                        "{\"error\":\"METHOD_NOT_ALLOWED\"}",
+                        serde_json::json!({
+                            "error": "METHOD_NOT_ALLOWED",
+                            "trace_id": trace_id_resp,
+                            "hlc": hlc_resp,
+                        })
+                        .to_string(),
                     )))
                     .unwrap_or_else(|_| Response::new(Full::new(bytes::Bytes::new())));
             }
             Err(e) => {
-                return json_response(
+                return super::json_response_with_trace(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("{{\"error\":\"ROUTER_ERROR\",\"message\":\"{}\"}}", e),
+                    serde_json::json!({
+                        "error": "ROUTER_ERROR",
+                        "message": e.to_string(),
+                        "trace_id": trace_id_resp,
+                        "hlc": hlc_resp,
+                    })
+                    .to_string(),
+                    &trace_id_resp,
+                    Some(&hlc_resp),
                 );
             }
         }
@@ -389,12 +414,17 @@ where
                 });
             }
 
-            json_response(
+            super::json_response_with_trace(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!(
-                    "{{\"error\":\"FLUXCELL_DISPATCH_ERROR\",\"message\":\"{}\"}}",
-                    e
-                ),
+                serde_json::json!({
+                    "error": "FLUXCELL_DISPATCH_ERROR",
+                    "message": e.to_string(),
+                    "trace_id": trace_id_resp,
+                    "hlc": hlc_resp,
+                })
+                .to_string(),
+                &trace_id_resp,
+                Some(&hlc_resp),
             )
         }
     }
