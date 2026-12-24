@@ -1,7 +1,7 @@
 <!-- GENERATED FROM ../diagnostics/catalog.toml — DO NOT EDIT BY HAND -->
 # SpectraFlux Diagnostic & Error Code Reference
 
-Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux** (`FLUX-*`). Every code has an immutable permalink under `https://fullspectra.io/x/err/<CODE>`.
+Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux** (`FLUX-*`). Every code has an immutable permalink under `https://fullspectra.io/~/err/<CODE>`.
 
 ## Quick-Reference Index
 
@@ -48,7 +48,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-CFG-0001` — Admin API Token Required or Invalid
 
 - **Domain:** `cfg` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 401` | **Stage:** HTTP 401 (Admin API)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-CFG-0001
+- **Permalink:** https://fullspectra.io/~/err/FLUX-CFG-0001
 
 **Nature:** SpectraFlux rejected a request to /admin/api/v1/* with HTTP 401 Unauthorized. SpectraFlux's admin gate is fail-closed when FLUX_ADMIN_TOKEN is unset or mismatched.
 
@@ -61,7 +61,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Open SpectraFlux -> Queue & Processing in SpectraConsole and verify overview metrics load.
 
-**Related:** [`SC-CFG-0001`](https://fullspectra.io/x/err/SC-CFG-0001), [`SC-CFG-0002`](https://fullspectra.io/x/err/SC-CFG-0002), [`FLUX-CFG-0002`](https://fullspectra.io/x/err/FLUX-CFG-0002)
+**Related:** [`SC-CFG-0001`](https://fullspectra.io/~/err/SC-CFG-0001), [`SC-CFG-0002`](https://fullspectra.io/~/err/SC-CFG-0002), [`FLUX-CFG-0002`](https://fullspectra.io/~/err/FLUX-CFG-0002)
 
 ---
 
@@ -70,7 +70,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-CFG-0002` — Deployer Token Required or Invalid
 
 - **Domain:** `cfg` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 401` | **Stage:** HTTP 401 (Deployer)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-CFG-0002
+- **Permalink:** https://fullspectra.io/~/err/FLUX-CFG-0002
 
 **Nature:** A request to /_flux/deployer/* was rejected with HTTP 401 Unauthorized.
 
@@ -82,7 +82,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** GET /_flux/deployer/status returns HTTP 200 with killswitch and fluxcell records.
 
-**Related:** [`FLUX-CFG-0001`](https://fullspectra.io/x/err/FLUX-CFG-0001), [`FLUX-CFG-0003`](https://fullspectra.io/x/err/FLUX-CFG-0003)
+**Related:** [`FLUX-CFG-0001`](https://fullspectra.io/~/err/FLUX-CFG-0001), [`FLUX-CFG-0003`](https://fullspectra.io/~/err/FLUX-CFG-0003)
 
 ---
 
@@ -91,7 +91,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-CFG-0003` — Deployer Not Enabled
 
 - **Domain:** `cfg` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 503` | **Stage:** HTTP 503 (Deployer)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-CFG-0003
+- **Permalink:** https://fullspectra.io/~/err/FLUX-CFG-0003
 
 **Nature:** A /_flux/deployer/* endpoint returned HTTP 503 DEPLOYER_NOT_ENABLED because dynamic Fluxcell deployment is disabled.
 
@@ -103,7 +103,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** SpectraFlux -> Fluxcells & Deploys shows Remote Deploy / Dev Upload status instead of 503.
 
-**Related:** [`FLUX-CFG-0002`](https://fullspectra.io/x/err/FLUX-CFG-0002)
+**Related:** [`FLUX-CFG-0002`](https://fullspectra.io/~/err/FLUX-CFG-0002)
 
 ---
 
@@ -112,7 +112,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-CFG-0004` — Chassis Config File Unreadable or Invalid
 
 - **Domain:** `cfg` | **Kind:** `error` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `HTTP 400` | **Stage:** Startup / Reload
-- **Permalink:** https://fullspectra.io/x/err/FLUX-CFG-0004
+- **Permalink:** https://fullspectra.io/~/err/FLUX-CFG-0004
 
 **Nature:** spectra-flux.toml could not be read or failed TOML deserialization.
 
@@ -131,7 +131,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-CFG-0005` — Broker Connection Configuration Error
 
 - **Domain:** `cfg` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `true` | **HTTP Status:** `N/A` | **Stage:** Startup / Queue Consumer
-- **Permalink:** https://fullspectra.io/x/err/FLUX-CFG-0005
+- **Permalink:** https://fullspectra.io/~/err/FLUX-CFG-0005
 
 **Nature:** SpectraFlux could not connect to the configured event broker (NATS, Kafka, or Redis).
 
@@ -150,7 +150,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-CFG-0006` — PostgreSQL Database Configuration Error
 
 - **Domain:** `cfg` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `true` | **HTTP Status:** `N/A` | **Stage:** Startup / Migrations
-- **Permalink:** https://fullspectra.io/x/err/FLUX-CFG-0006
+- **Permalink:** https://fullspectra.io/~/err/FLUX-CFG-0006
 
 **Nature:** SpectraFlux could not connect to PostgreSQL or apply embedded compile-time migrations.
 
@@ -169,7 +169,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-CFG-0007` — Storage Tier Configuration Error
 
 - **Domain:** `cfg` | **Kind:** `error` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** Startup (Storage)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-CFG-0007
+- **Permalink:** https://fullspectra.io/~/err/FLUX-CFG-0007
 
 **Nature:** internal-storage or fluxcell-storage failed to initialize or open its backing file.
 
@@ -188,7 +188,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-REQ-0001` — Fluxcell Route Not Found or Method Not Allowed
 
 - **Domain:** `req` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 404` | **Stage:** HTTP 404/405 (Router)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-REQ-0001
+- **Permalink:** https://fullspectra.io/~/err/FLUX-REQ-0001
 
 **Nature:** No mounted Fluxcell matched the incoming HTTP path or HTTP method.
 
@@ -202,7 +202,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Retry the HTTP request against the mounted path and confirm HTTP 200.
 
-**Related:** [`FLUX-DEP-0004`](https://fullspectra.io/x/err/FLUX-DEP-0004), [`FLUX-DEP-0005`](https://fullspectra.io/x/err/FLUX-DEP-0005)
+**Related:** [`FLUX-DEP-0004`](https://fullspectra.io/~/err/FLUX-DEP-0004), [`FLUX-DEP-0005`](https://fullspectra.io/~/err/FLUX-DEP-0005)
 
 ---
 
@@ -211,7 +211,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-RUN-0001` — Fluxcell WebAssembly Trap or Execution Error
 
 - **Domain:** `run` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 500` | **Stage:** HTTP 500 (WASM Runtime)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-RUN-0001
+- **Permalink:** https://fullspectra.io/~/err/FLUX-RUN-0001
 
 **Nature:** A Fluxcell guest raised a WebAssembly runtime trap, returned invalid JSON, or failed instantiation.
 
@@ -225,7 +225,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Replay the request and verify GET /admin/api/v1/traces/<trace_id> reports status='completed'.
 
-**Related:** [`FLUX-RUN-0002`](https://fullspectra.io/x/err/FLUX-RUN-0002), [`FLUX-RUN-0003`](https://fullspectra.io/x/err/FLUX-RUN-0003), [`FLUX-RUN-0004`](https://fullspectra.io/x/err/FLUX-RUN-0004)
+**Related:** [`FLUX-RUN-0002`](https://fullspectra.io/~/err/FLUX-RUN-0002), [`FLUX-RUN-0003`](https://fullspectra.io/~/err/FLUX-RUN-0003), [`FLUX-RUN-0004`](https://fullspectra.io/~/err/FLUX-RUN-0004)
 
 ---
 
@@ -234,7 +234,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-RUN-0002` — Fluxcell Out-of-Memory Limit Exceeded
 
 - **Domain:** `run` | **Kind:** `error` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `HTTP 500` | **Stage:** HTTP 500 (WASM Memory)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-RUN-0002
+- **Permalink:** https://fullspectra.io/~/err/FLUX-RUN-0002
 
 **Nature:** The Fluxcell WASM guest attempted to grow linear memory beyond its configured Wasmtime StoreLimits ceiling.
 
@@ -247,7 +247,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Re-run the workload and confirm no OOM trap occurs.
 
-**Related:** [`FLUX-RUN-0001`](https://fullspectra.io/x/err/FLUX-RUN-0001)
+**Related:** [`FLUX-RUN-0001`](https://fullspectra.io/~/err/FLUX-RUN-0001)
 
 ---
 
@@ -256,7 +256,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-RUN-0003` — Fluxcell Execution Timed Out
 
 - **Domain:** `run` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `true` | **HTTP Status:** `HTTP 504` | **Stage:** HTTP 504 (WASM Epoch Timeout)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-RUN-0003
+- **Permalink:** https://fullspectra.io/~/err/FLUX-RUN-0003
 
 **Nature:** The Fluxcell exceeded its configured Wasmtime epoch deadline and was interrupted by the host.
 
@@ -271,7 +271,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Re-run the operation and confirm it completes within the configured deadline.
 
-**Related:** [`FLUX-RUN-0004`](https://fullspectra.io/x/err/FLUX-RUN-0004), [`FLUX-ABI-0004`](https://fullspectra.io/x/err/FLUX-ABI-0004)
+**Related:** [`FLUX-RUN-0004`](https://fullspectra.io/~/err/FLUX-RUN-0004), [`FLUX-ABI-0004`](https://fullspectra.io/~/err/FLUX-ABI-0004)
 
 ---
 
@@ -280,7 +280,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-RUN-0004` — Fluxcell Circuit Breaker Open
 
 - **Domain:** `run` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `true` | **HTTP Status:** `HTTP 503` | **Stage:** HTTP 503 (Circuit Breaker)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-RUN-0004
+- **Permalink:** https://fullspectra.io/~/err/FLUX-RUN-0004
 
 **Nature:** SpectraFlux short-circuited execution because consecutive failures tripped the Fluxcell's circuit breaker open.
 
@@ -293,7 +293,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm circuit breaker transitions back to Closed and requests return HTTP 200.
 
-**Related:** [`FLUX-RUN-0001`](https://fullspectra.io/x/err/FLUX-RUN-0001), [`FLUX-RUN-0003`](https://fullspectra.io/x/err/FLUX-RUN-0003)
+**Related:** [`FLUX-RUN-0001`](https://fullspectra.io/~/err/FLUX-RUN-0001), [`FLUX-RUN-0003`](https://fullspectra.io/~/err/FLUX-RUN-0003)
 
 ---
 
@@ -302,7 +302,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-RUN-0005` — Event Processing Exhausted Retries and Routed to DLQ
 
 - **Domain:** `run` | **Kind:** `error` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** Broker Consumer (DLQ)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-RUN-0005
+- **Permalink:** https://fullspectra.io/~/err/FLUX-RUN-0005
 
 **Nature:** A queued broker event failed processing across all retry attempts (or explicitly requested dead-lettering) and was published to the dead-letter queue.
 
@@ -315,7 +315,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm replayed event completes with status='completed' in /admin/api/v1/traces.
 
-**Related:** [`FLUX-RUN-0001`](https://fullspectra.io/x/err/FLUX-RUN-0001), [`FLUX-RUN-0003`](https://fullspectra.io/x/err/FLUX-RUN-0003)
+**Related:** [`FLUX-RUN-0001`](https://fullspectra.io/~/err/FLUX-RUN-0001), [`FLUX-RUN-0003`](https://fullspectra.io/~/err/FLUX-RUN-0003)
 
 ---
 
@@ -324,7 +324,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-ABI-0001` — Hostcall Capability Denied
 
 - **Domain:** `abi` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** WASM Hostcall ABI
-- **Permalink:** https://fullspectra.io/x/err/FLUX-ABI-0001
+- **Permalink:** https://fullspectra.io/~/err/FLUX-ABI-0001
 
 **Nature:** A Fluxcell guest invoked a host ABI function (kv_store, checkpoint, host_db, host_broker, host_service, host_mailer) without the required capability granted.
 
@@ -336,7 +336,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Inspect host_calls in GET /admin/api/v1/traces/<trace_id> and confirm status='ok'.
 
-**Related:** [`FLUX-ABI-0002`](https://fullspectra.io/x/err/FLUX-ABI-0002), [`FLUX-ABI-0003`](https://fullspectra.io/x/err/FLUX-ABI-0003)
+**Related:** [`FLUX-ABI-0002`](https://fullspectra.io/~/err/FLUX-ABI-0002), [`FLUX-ABI-0003`](https://fullspectra.io/~/err/FLUX-ABI-0003)
 
 ---
 
@@ -345,7 +345,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-ABI-0002` — Guest Linear Memory Pointer Out of Bounds
 
 - **Domain:** `abi` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** WASM Hostcall ABI
-- **Permalink:** https://fullspectra.io/x/err/FLUX-ABI-0002
+- **Permalink:** https://fullspectra.io/~/err/FLUX-ABI-0002
 
 **Nature:** A Fluxcell guest passed an invalid or out-of-bounds (ptr, len) slice to a host ABI function.
 
@@ -357,7 +357,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm hostcall spans succeed without memory bounds errors.
 
-**Related:** [`FLUX-ABI-0001`](https://fullspectra.io/x/err/FLUX-ABI-0001), [`FLUX-RUN-0001`](https://fullspectra.io/x/err/FLUX-RUN-0001)
+**Related:** [`FLUX-ABI-0001`](https://fullspectra.io/~/err/FLUX-ABI-0001), [`FLUX-RUN-0001`](https://fullspectra.io/~/err/FLUX-RUN-0001)
 
 ---
 
@@ -366,7 +366,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-ABI-0003` — Storage or Broker Hostcall Failed
 
 - **Domain:** `abi` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `true` | **HTTP Status:** `N/A` | **Stage:** WASM Hostcall ABI
-- **Permalink:** https://fullspectra.io/x/err/FLUX-ABI-0003
+- **Permalink:** https://fullspectra.io/~/err/FLUX-ABI-0003
 
 **Nature:** A hostcall to kv_store, checkpoint, host_redis, or host_broker failed due to a backing storage or broker I/O error.
 
@@ -379,7 +379,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm host_calls in /admin/api/v1/traces/<trace_id> return status='ok'.
 
-**Related:** [`FLUX-CFG-0005`](https://fullspectra.io/x/err/FLUX-CFG-0005), [`FLUX-CFG-0007`](https://fullspectra.io/x/err/FLUX-CFG-0007)
+**Related:** [`FLUX-CFG-0005`](https://fullspectra.io/~/err/FLUX-CFG-0005), [`FLUX-CFG-0007`](https://fullspectra.io/~/err/FLUX-CFG-0007)
 
 ---
 
@@ -388,7 +388,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-ABI-0004` — Database or Service Hostcall Failed
 
 - **Domain:** `abi` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `true` | **HTTP Status:** `N/A` | **Stage:** WASM Hostcall ABI
-- **Permalink:** https://fullspectra.io/x/err/FLUX-ABI-0004
+- **Permalink:** https://fullspectra.io/~/err/FLUX-ABI-0004
 
 **Nature:** A host_db, host_service, or host_mailer hostcall returned an error from PostgreSQL or a downstream HTTP service.
 
@@ -400,7 +400,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm the hostcall succeeds and returns expected rows/payload.
 
-**Related:** [`FLUX-CFG-0006`](https://fullspectra.io/x/err/FLUX-CFG-0006), [`FLUX-RUN-0003`](https://fullspectra.io/x/err/FLUX-RUN-0003)
+**Related:** [`FLUX-CFG-0006`](https://fullspectra.io/~/err/FLUX-CFG-0006), [`FLUX-RUN-0003`](https://fullspectra.io/~/err/FLUX-RUN-0003)
 
 ---
 
@@ -409,7 +409,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-DEP-0001` — Fluxcell Deployment Blocked by SSRF Shield or Lockdown
 
 - **Domain:** `dep` | **Kind:** `error` | **Severity:** `warning` | **Retryable:** `false` | **HTTP Status:** `HTTP 403` | **Stage:** HTTP 403 (Deployer SSRF/Guard)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-DEP-0001
+- **Permalink:** https://fullspectra.io/~/err/FLUX-DEP-0001
 
 **Nature:** The deployer rejected a remote artifact URL or upload because it violated the SSRF allowlist/private-IP shield or the deployment killswitch is locked down.
 
@@ -423,7 +423,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Re-submit deployment from an allowlisted HTTPS URL and confirm it stages cleanly.
 
-**Related:** [`FLUX-CFG-0002`](https://fullspectra.io/x/err/FLUX-CFG-0002), [`FLUX-CFG-0003`](https://fullspectra.io/x/err/FLUX-CFG-0003)
+**Related:** [`FLUX-CFG-0002`](https://fullspectra.io/~/err/FLUX-CFG-0002), [`FLUX-CFG-0003`](https://fullspectra.io/~/err/FLUX-CFG-0003)
 
 ---
 
@@ -432,7 +432,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-DEP-0002` — Fluxcell Artifact Integrity or Validation Failed
 
 - **Domain:** `dep` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 400` | **Stage:** HTTP 400 (Deployer Integrity)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-DEP-0002
+- **Permalink:** https://fullspectra.io/~/err/FLUX-DEP-0002
 
 **Nature:** The uploaded or fetched .wasm artifact failed SHA-256 verification, WASM magic header inspection, Wasmtime compilation, or payload validation.
 
@@ -445,7 +445,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm POST /_flux/deployer/upload returns HTTP 201 Created.
 
-**Related:** [`FLUX-DEP-0001`](https://fullspectra.io/x/err/FLUX-DEP-0001), [`FLUX-DEP-0004`](https://fullspectra.io/x/err/FLUX-DEP-0004)
+**Related:** [`FLUX-DEP-0001`](https://fullspectra.io/~/err/FLUX-DEP-0001), [`FLUX-DEP-0004`](https://fullspectra.io/~/err/FLUX-DEP-0004)
 
 ---
 
@@ -454,7 +454,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-DEP-0004` — Fluxcell Mount Path Reserved or Collision
 
 - **Domain:** `dep` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 400` | **Stage:** HTTP 400 (Deployer Mount)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-DEP-0004
+- **Permalink:** https://fullspectra.io/~/err/FLUX-DEP-0004
 
 **Nature:** The requested HTTP mount path conflicts with a reserved SpectraFlux control-plane prefix or an already mounted Fluxcell.
 
@@ -467,7 +467,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm GET /_flux/deployer/status shows the Fluxcell mounted cleanly.
 
-**Related:** [`FLUX-REQ-0001`](https://fullspectra.io/x/err/FLUX-REQ-0001), [`FLUX-DEP-0005`](https://fullspectra.io/x/err/FLUX-DEP-0005)
+**Related:** [`FLUX-REQ-0001`](https://fullspectra.io/~/err/FLUX-REQ-0001), [`FLUX-DEP-0005`](https://fullspectra.io/~/err/FLUX-DEP-0005)
 
 ---
 
@@ -476,7 +476,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-DEP-0005` — Fluxcell Activation or Removal Failed
 
 - **Domain:** `dep` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 400` | **Stage:** HTTP 400 (Deployer Activation)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-DEP-0005
+- **Permalink:** https://fullspectra.io/~/err/FLUX-DEP-0005
 
 **Nature:** Activating or removing a staged Fluxcell failed due to a missing record, SHA-256 mismatch, or runtime swap error.
 
@@ -488,7 +488,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm GET /_flux/deployer/status shows status='Active'.
 
-**Related:** [`FLUX-DEP-0002`](https://fullspectra.io/x/err/FLUX-DEP-0002), [`FLUX-DEP-0004`](https://fullspectra.io/x/err/FLUX-DEP-0004)
+**Related:** [`FLUX-DEP-0002`](https://fullspectra.io/~/err/FLUX-DEP-0002), [`FLUX-DEP-0004`](https://fullspectra.io/~/err/FLUX-DEP-0004)
 
 ---
 
@@ -497,7 +497,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-SEC-0001` — Unattested or Missing Gateway Identity Headers
 
 - **Domain:** `sec` | **Kind:** `error` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `HTTP 403` | **Stage:** HTTP Dispatch Security (V1)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0001
+- **Permalink:** https://fullspectra.io/~/err/FLUX-SEC-0001
 
 **Nature:** An HTTP Fluxcell dispatch carried x-user-id, x-tenant-id, or x-user-roles without a valid X-Spectra-Attestation HMAC signature (when FLUX_REQUIRE_ATTESTATION=true) or without x-spectra-request-id.
 
@@ -511,7 +511,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Route a request through SpectraGQL and confirm HTTP 200 without FLUX-SEC-0001 alerts.
 
-**Related:** [`FLUX-CFG-0001`](https://fullspectra.io/x/err/FLUX-CFG-0001)
+**Related:** [`FLUX-CFG-0001`](https://fullspectra.io/~/err/FLUX-CFG-0001)
 
 ---
 
@@ -520,7 +520,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-SEC-0002` — Untrusted Proxy IP Header Spoof Attempt Ignored
 
 - **Domain:** `sec` | **Kind:** `alert` | **Severity:** `warning` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** AuthN Security Detection (V3)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0002
+- **Permalink:** https://fullspectra.io/~/err/FLUX-SEC-0002
 
 **Nature:** An authn request carried CF-Connecting-IP, X-Real-IP, or X-Forwarded-For while FLUX_TRUST_PROXY_HEADERS=false; SpectraFlux ignored the untrusted header and fell back to x-spectra-peer-ip.
 
@@ -533,7 +533,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm authn rate limits hold under rotating X-Forwarded-For headers.
 
-**Related:** [`FLUX-SEC-0003`](https://fullspectra.io/x/err/FLUX-SEC-0003), [`FLUX-SEC-0004`](https://fullspectra.io/x/err/FLUX-SEC-0004)
+**Related:** [`FLUX-SEC-0003`](https://fullspectra.io/~/err/FLUX-SEC-0003), [`FLUX-SEC-0004`](https://fullspectra.io/~/err/FLUX-SEC-0004)
 
 ---
 
@@ -542,7 +542,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-SEC-0003` — AuthN Rate Limit Triggered
 
 - **Domain:** `sec` | **Kind:** `alert` | **Severity:** `warning` | **Retryable:** `true` | **HTTP Status:** `HTTP 429` | **Stage:** AuthN Security Detection (V3)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0003
+- **Permalink:** https://fullspectra.io/~/err/FLUX-SEC-0003
 
 **Nature:** A client exceeded the configured IP or email rate limit on an /authn endpoint (login, register, password reset, or magic-link).
 
@@ -555,7 +555,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm authn_rate_limit_hits returns to baseline after blocking abusive sources.
 
-**Related:** [`FLUX-SEC-0002`](https://fullspectra.io/x/err/FLUX-SEC-0002), [`FLUX-SEC-0004`](https://fullspectra.io/x/err/FLUX-SEC-0004)
+**Related:** [`FLUX-SEC-0002`](https://fullspectra.io/~/err/FLUX-SEC-0002), [`FLUX-SEC-0004`](https://fullspectra.io/~/err/FLUX-SEC-0004)
 
 ---
 
@@ -564,7 +564,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-SEC-0004` — AuthN Account Lockout Triggered
 
 - **Domain:** `sec` | **Kind:** `alert` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 423` | **Stage:** AuthN Security Detection (V3)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0004
+- **Permalink:** https://fullspectra.io/~/err/FLUX-SEC-0004
 
 **Nature:** A user account in auth_users exceeded max_failed_logins and was temporarily locked.
 
@@ -576,7 +576,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm lockout counts stabilize and legitimate users can authenticate after lockout_duration_secs.
 
-**Related:** [`FLUX-SEC-0002`](https://fullspectra.io/x/err/FLUX-SEC-0002), [`FLUX-SEC-0003`](https://fullspectra.io/x/err/FLUX-SEC-0003)
+**Related:** [`FLUX-SEC-0002`](https://fullspectra.io/~/err/FLUX-SEC-0002), [`FLUX-SEC-0003`](https://fullspectra.io/~/err/FLUX-SEC-0003)
 
 ---
 
@@ -585,7 +585,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-SEC-0005` — Compromised Refresh Token Reuse Detected
 
 - **Domain:** `sec` | **Kind:** `alert` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `HTTP 401` | **Stage:** AuthN Security Detection (V8)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0005
+- **Permalink:** https://fullspectra.io/~/err/FLUX-SEC-0005
 
 **Nature:** A previously rotated refresh token was replayed at POST /authn/refresh. SpectraFlux immediately revoked the entire session family.
 
@@ -599,7 +599,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm the revoked session family returns 401 and the user establishes a clean new session.
 
-**Related:** [`FLUX-SEC-0006`](https://fullspectra.io/x/err/FLUX-SEC-0006)
+**Related:** [`FLUX-SEC-0006`](https://fullspectra.io/~/err/FLUX-SEC-0006)
 
 ---
 
@@ -608,7 +608,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-SEC-0006` — Cross-Site Cookie Auth CSRF Rejected
 
 - **Domain:** `sec` | **Kind:** `error` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 403` | **Stage:** AuthN Security Detection (V8)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0006
+- **Permalink:** https://fullspectra.io/~/err/FLUX-SEC-0006
 
 **Nature:** SpectraFlux rejected a cookie-authenticated POST /authn/refresh request carrying Sec-Fetch-Site: cross-site.
 
@@ -620,7 +620,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm cross-site refresh attempts return HTTP 403 CSRF_ORIGIN_DENIED.
 
-**Related:** [`FLUX-SEC-0005`](https://fullspectra.io/x/err/FLUX-SEC-0005)
+**Related:** [`FLUX-SEC-0005`](https://fullspectra.io/~/err/FLUX-SEC-0005)
 
 ---
 
@@ -629,7 +629,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-SEC-0007` — Forged JWT Suspected (Unknown Session ID)
 
 - **Domain:** `sec` | **Kind:** `alert` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** AuthN Security Detection (V9)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0007
+- **Permalink:** https://fullspectra.io/~/err/FLUX-SEC-0007
 
 **Nature:** A JWT with a valid cryptographic signature referenced a session ID (sid) that does not exist in internal-storage, indicating a possible signing-key or HS256 secret compromise.
 
@@ -643,7 +643,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm no further FLUX-SEC-0007 alerts occur after key rotation.
 
-**Related:** [`FLUX-SEC-0005`](https://fullspectra.io/x/err/FLUX-SEC-0005)
+**Related:** [`FLUX-SEC-0005`](https://fullspectra.io/~/err/FLUX-SEC-0005)
 
 ---
 
@@ -652,7 +652,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-SEC-0008` — Unauthorized Control-Plane Admin or Deployer Request
 
 - **Domain:** `sec` | **Kind:** `alert` | **Severity:** `error` | **Retryable:** `false` | **HTTP Status:** `HTTP 401` | **Stage:** Control-Plane Security Detection (V10)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0008
+- **Permalink:** https://fullspectra.io/~/err/FLUX-SEC-0008
 
 **Nature:** SpectraFlux rejected an Admin API or Deployer request due to a missing or invalid FLUX_ADMIN_TOKEN.
 
@@ -665,7 +665,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm admin_auth_failures stops incrementing in GET /admin/api/v1/security/detections.
 
-**Related:** [`FLUX-CFG-0001`](https://fullspectra.io/x/err/FLUX-CFG-0001), [`FLUX-CFG-0002`](https://fullspectra.io/x/err/FLUX-CFG-0002)
+**Related:** [`FLUX-CFG-0001`](https://fullspectra.io/~/err/FLUX-CFG-0001), [`FLUX-CFG-0002`](https://fullspectra.io/~/err/FLUX-CFG-0002)
 
 ---
 
@@ -674,7 +674,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-SEC-0009` — Quarantined Embedded Admin UI Hit
 
 - **Domain:** `sec` | **Kind:** `alert` | **Severity:** `info` | **Retryable:** `false` | **HTTP Status:** `HTTP 404` | **Stage:** Control-Plane Security Detection (V10)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-SEC-0009
+- **Permalink:** https://fullspectra.io/~/err/FLUX-SEC-0009
 
 **Nature:** A request hit /admin or /dashboard while admin.enable_ui = false and was rejected with HTTP 404 UI_DISABLED.
 
@@ -686,7 +686,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm admin_quarantine_hits remains low and admin port is not publicly exposed.
 
-**Related:** [`FLUX-SEC-0008`](https://fullspectra.io/x/err/FLUX-SEC-0008)
+**Related:** [`FLUX-SEC-0008`](https://fullspectra.io/~/err/FLUX-SEC-0008)
 
 ---
 
@@ -695,7 +695,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-ALT-0001` — Fluxcell Circuit Breaker Tripped Open
 
 - **Domain:** `alt` | **Kind:** `alert` | **Severity:** `critical` | **Retryable:** `true` | **HTTP Status:** `N/A` | **Stage:** Runtime Alert (Circuit Breaker)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-ALT-0001
+- **Permalink:** https://fullspectra.io/~/err/FLUX-ALT-0001
 
 **Nature:** A Fluxcell or downstream service circuit breaker transitioned to Open after exceeding its consecutive failure threshold.
 
@@ -708,7 +708,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm circuit breaker state returns to Closed.
 
-**Related:** [`FLUX-RUN-0004`](https://fullspectra.io/x/err/FLUX-RUN-0004), [`FLUX-ALT-0003`](https://fullspectra.io/x/err/FLUX-ALT-0003)
+**Related:** [`FLUX-RUN-0004`](https://fullspectra.io/~/err/FLUX-RUN-0004), [`FLUX-ALT-0003`](https://fullspectra.io/~/err/FLUX-ALT-0003)
 
 ---
 
@@ -717,7 +717,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-ALT-0002` — Event Routed to Dead-Letter Queue (DLQ)
 
 - **Domain:** `alt` | **Kind:** `alert` | **Severity:** `critical` | **Retryable:** `false` | **HTTP Status:** `N/A` | **Stage:** Broker Alert (DLQ)
-- **Permalink:** https://fullspectra.io/x/err/FLUX-ALT-0002
+- **Permalink:** https://fullspectra.io/~/err/FLUX-ALT-0002
 
 **Nature:** A queued event was routed to the DLQ topic after exhausting retries or explicit guest dead-lettering.
 
@@ -729,7 +729,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm DLQ rate drops to zero after deploying the fix.
 
-**Related:** [`FLUX-RUN-0005`](https://fullspectra.io/x/err/FLUX-RUN-0005), [`GQL-ALT-0002`](https://fullspectra.io/x/err/GQL-ALT-0002)
+**Related:** [`FLUX-RUN-0005`](https://fullspectra.io/~/err/FLUX-RUN-0005), [`GQL-ALT-0002`](https://fullspectra.io/~/err/GQL-ALT-0002)
 
 ---
 
@@ -738,7 +738,7 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 ### `FLUX-ALT-0003` — Downstream Service Health Degraded or Unhealthy
 
 - **Domain:** `alt` | **Kind:** `alert` | **Severity:** `warning` | **Retryable:** `true` | **HTTP Status:** `N/A` | **Stage:** Service Health Alert
-- **Permalink:** https://fullspectra.io/x/err/FLUX-ALT-0003
+- **Permalink:** https://fullspectra.io/~/err/FLUX-ALT-0003
 
 **Nature:** A configured downstream service in SpectraFlux's service registry failed its health probe or reported degraded latency/status.
 
@@ -750,5 +750,5 @@ Canonical diagnostic catalog (`spectra.diagnostic-catalog/v1`) for **SpectraFlux
 
 **Verification:** Confirm GET /admin/api/v1/services/health reports status='healthy'.
 
-**Related:** [`FLUX-ALT-0001`](https://fullspectra.io/x/err/FLUX-ALT-0001), [`FLUX-ABI-0004`](https://fullspectra.io/x/err/FLUX-ABI-0004)
+**Related:** [`FLUX-ALT-0001`](https://fullspectra.io/~/err/FLUX-ALT-0001), [`FLUX-ABI-0004`](https://fullspectra.io/~/err/FLUX-ABI-0004)
 

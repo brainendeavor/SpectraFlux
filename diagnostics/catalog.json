@@ -6,7 +6,7 @@
   "site_id": "spectraflux.dev",
   "canonical_base_url": "https://spectraflux.dev",
   "canonical_path": "/docs/errors",
-  "switchboard_base_url": "https://fullspectra.io/x/err",
+  "switchboard_base_url": "https://fullspectra.io/~/err",
   "repo_doc_url": "https://github.com/brainendeavor/SpectraFlux/blob/main/docs/error-codes.md",
   "entries": [
     {
@@ -36,7 +36,7 @@
       ],
       "deprecated_by": null,
       "order": 10,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0001"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-CFG-0001"
     },
     {
       "code": "FLUX-CFG-0002",
@@ -63,7 +63,7 @@
       ],
       "deprecated_by": null,
       "order": 20,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0002"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-CFG-0002"
     },
     {
       "code": "FLUX-CFG-0003",
@@ -89,7 +89,7 @@
       ],
       "deprecated_by": null,
       "order": 30,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0003"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-CFG-0003"
     },
     {
       "code": "FLUX-CFG-0004",
@@ -113,7 +113,7 @@
       "related": [],
       "deprecated_by": null,
       "order": 40,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0004"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-CFG-0004"
     },
     {
       "code": "FLUX-CFG-0005",
@@ -137,7 +137,7 @@
       "related": [],
       "deprecated_by": null,
       "order": 50,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0005"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-CFG-0005"
     },
     {
       "code": "FLUX-CFG-0006",
@@ -161,7 +161,7 @@
       "related": [],
       "deprecated_by": null,
       "order": 60,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0006"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-CFG-0006"
     },
     {
       "code": "FLUX-CFG-0007",
@@ -185,7 +185,7 @@
       "related": [],
       "deprecated_by": null,
       "order": 70,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-CFG-0007"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-CFG-0007"
     },
     {
       "code": "FLUX-REQ-0001",
@@ -214,7 +214,7 @@
       ],
       "deprecated_by": null,
       "order": 110,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-REQ-0001"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-REQ-0001"
     },
     {
       "code": "FLUX-RUN-0001",
@@ -244,7 +244,7 @@
       ],
       "deprecated_by": null,
       "order": 210,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0001"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-RUN-0001"
     },
     {
       "code": "FLUX-RUN-0002",
@@ -271,7 +271,7 @@
       ],
       "deprecated_by": null,
       "order": 220,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0002"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-RUN-0002"
     },
     {
       "code": "FLUX-RUN-0003",
@@ -301,7 +301,7 @@
       ],
       "deprecated_by": null,
       "order": 230,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0003"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-RUN-0003"
     },
     {
       "code": "FLUX-RUN-0004",
@@ -329,7 +329,7 @@
       ],
       "deprecated_by": null,
       "order": 240,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0004"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-RUN-0004"
     },
     {
       "code": "FLUX-RUN-0005",
@@ -357,7 +357,7 @@
       ],
       "deprecated_by": null,
       "order": 250,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-RUN-0005"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-RUN-0005"
     },
     {
       "code": "FLUX-ABI-0001",
@@ -384,7 +384,7 @@
       ],
       "deprecated_by": null,
       "order": 310,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-ABI-0001"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-ABI-0001"
     },
     {
       "code": "FLUX-ABI-0002",
@@ -411,7 +411,7 @@
       ],
       "deprecated_by": null,
       "order": 320,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-ABI-0002"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-ABI-0002"
     },
     {
       "code": "FLUX-ABI-0003",
@@ -439,7 +439,7 @@
       ],
       "deprecated_by": null,
       "order": 330,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-ABI-0003"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-ABI-0003"
     },
     {
       "code": "FLUX-ABI-0004",
@@ -466,7 +466,7 @@
       ],
       "deprecated_by": null,
       "order": 340,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-ABI-0004"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-ABI-0004"
     },
     {
       "code": "FLUX-DEP-0001",
@@ -495,7 +495,7 @@
       ],
       "deprecated_by": null,
       "order": 410,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-DEP-0001"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-DEP-0001"
     },
     {
       "code": "FLUX-DEP-0002",
@@ -523,7 +523,7 @@
       ],
       "deprecated_by": null,
       "order": 420,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-DEP-0002"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-DEP-0002"
     },
     {
       "code": "FLUX-DEP-0004",
@@ -551,7 +551,7 @@
       ],
       "deprecated_by": null,
       "order": 440,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-DEP-0004"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-DEP-0004"
     },
     {
       "code": "FLUX-DEP-0005",
@@ -578,7 +578,7 @@
       ],
       "deprecated_by": null,
       "order": 450,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-DEP-0005"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-DEP-0005"
     },
     {
       "code": "FLUX-SEC-0001",
@@ -606,7 +606,7 @@
       ],
       "deprecated_by": null,
       "order": 510,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-SEC-0001"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-SEC-0001"
     },
     {
       "code": "FLUX-SEC-0002",
@@ -634,7 +634,7 @@
       ],
       "deprecated_by": null,
       "order": 520,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-SEC-0002"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-SEC-0002"
     },
     {
       "code": "FLUX-SEC-0003",
@@ -662,7 +662,7 @@
       ],
       "deprecated_by": null,
       "order": 530,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-SEC-0003"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-SEC-0003"
     },
     {
       "code": "FLUX-SEC-0004",
@@ -689,7 +689,7 @@
       ],
       "deprecated_by": null,
       "order": 540,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-SEC-0004"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-SEC-0004"
     },
     {
       "code": "FLUX-SEC-0005",
@@ -717,7 +717,7 @@
       ],
       "deprecated_by": null,
       "order": 550,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-SEC-0005"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-SEC-0005"
     },
     {
       "code": "FLUX-SEC-0006",
@@ -743,7 +743,7 @@
       ],
       "deprecated_by": null,
       "order": 560,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-SEC-0006"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-SEC-0006"
     },
     {
       "code": "FLUX-SEC-0007",
@@ -771,7 +771,7 @@
       ],
       "deprecated_by": null,
       "order": 570,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-SEC-0007"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-SEC-0007"
     },
     {
       "code": "FLUX-SEC-0008",
@@ -799,7 +799,7 @@
       ],
       "deprecated_by": null,
       "order": 580,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-SEC-0008"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-SEC-0008"
     },
     {
       "code": "FLUX-SEC-0009",
@@ -825,7 +825,7 @@
       ],
       "deprecated_by": null,
       "order": 590,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-SEC-0009"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-SEC-0009"
     },
     {
       "code": "FLUX-ALT-0001",
@@ -853,7 +853,7 @@
       ],
       "deprecated_by": null,
       "order": 610,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-ALT-0001"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-ALT-0001"
     },
     {
       "code": "FLUX-ALT-0002",
@@ -880,7 +880,7 @@
       ],
       "deprecated_by": null,
       "order": 620,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-ALT-0002"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-ALT-0002"
     },
     {
       "code": "FLUX-ALT-0003",
@@ -907,7 +907,7 @@
       ],
       "deprecated_by": null,
       "order": 630,
-      "docs_url": "https://fullspectra.io/x/err/FLUX-ALT-0003"
+      "docs_url": "https://fullspectra.io/~/err/FLUX-ALT-0003"
     }
   ]
 }

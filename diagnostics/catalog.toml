@@ -5,7 +5,7 @@ prefix = "FLUX"
 site_id = "spectraflux.dev"
 canonical_base_url = "https://spectraflux.dev"
 canonical_path = "/docs/errors"
-switchboard_base_url = "https://fullspectra.io/x/err"
+switchboard_base_url = "https://fullspectra.io/~/err"
 repo_doc_url = "https://github.com/brainendeavor/SpectraFlux/blob/main/docs/error-codes.md"
 
 [[entries]]
