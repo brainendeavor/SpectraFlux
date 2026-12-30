@@ -548,9 +548,81 @@ where
             .ok()
             .filter(|s| !s.trim().is_empty())
             .is_some();
+
+        let broker_method = std::env::var("FLUX__BROKER__METHOD")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                config_summary
+                    .as_ref()
+                    .and_then(|v| v.get("broker"))
+                    .and_then(|b| b.get("method"))
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+
+        let mut protocols = vec!["wasm-fluxcell".to_string(), "http-admin".to_string()];
+        let mut upstream_sources = Vec::new();
+        match broker_method.as_str() {
+            "" | "none" | "memory" | "in-memory" | "in_memory" => {}
+            "nats" | "nats-jetstream" | "nats_jetstream" => {
+                protocols.push("nats-jetstream".to_string());
+                upstream_sources.push("nats://default".to_string());
+            }
+            "kafka" | "redpanda" => {
+                protocols.push("kafka".to_string());
+                upstream_sources.push("kafka://default".to_string());
+            }
+            "redis" | "valkey" | "redis-streams" => {
+                protocols.push("redis-streams".to_string());
+                upstream_sources.push("redis://default".to_string());
+            }
+            "iggy" => {
+                protocols.push("iggy".to_string());
+                upstream_sources.push("iggy://default".to_string());
+            }
+            "sierradb" => {
+                protocols.push("sierradb".to_string());
+                upstream_sources.push("sierradb://default".to_string());
+            }
+            other => {
+                protocols.push(other.to_string());
+                upstream_sources.push(format!("{other}://default"));
+            }
+        }
+
+        let has_database = std::env::var("FLUX__DATABASE__URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .is_some()
+            || config_summary
+                .as_ref()
+                .and_then(|v| v.get("database"))
+                .and_then(|d| d.get("configured"))
+                .and_then(|c| c.as_bool())
+                .unwrap_or(false);
+
+        let mut downstream_targets = Vec::new();
+        if has_database {
+            protocols.push("postgres-wire".to_string());
+            downstream_targets.push("spectrapg://default".to_string());
+        }
+
         let payload = serde_json::json!({
+            "schema": "spectra.service-status/v1",
             "service": "spectraflux",
+            "display_name": "SpectraFlux Chassis",
             "version": env!("CARGO_PKG_VERSION"),
+            "node_kind": "stream_worker",
+            "observability_role": "trace_propagator",
+            "protocols": protocols,
+            "upstream_sources": upstream_sources,
+            "downstream_targets": downstream_targets,
+            "api_prefix": "/admin/api/v1",
             "auth_required": auth_required,
             "capabilities": [
                 "overview",
